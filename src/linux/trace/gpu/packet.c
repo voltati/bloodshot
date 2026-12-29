@@ -169,9 +169,9 @@ const char *pt_layout(const Exposure *e,Layout *p) {
   // binding, address all four as unfiltered, byte-preserving texture pages.
   size_t limit=PageWidth*(size_t)MaxPages;
   if (p->nodes>limit/2 || p->words>limit*4 || p->vertices>limit/2 ||
-      p->texels>limit) return "Scene3D table exceeds 8192^2 uint4 pages";
+      p->texels>limit) return "Scene3D table exceeds 8192x16384 uint4 pages";
   size_t n=p->nodes*2,i=p->words/4,v=p->vertices*2,t=p->texels;
-  if (n+i+v+t>2*limit) return "Scene3D tables exceed a 2 GiB wgpu budget";
+  if (n+i+v+t>2*limit) return "Scene3D tables exceed a 4 GiB wgpu budget";
   limit=BS_STORAGE_LIMIT/16;
   p->paged=n>limit || i>limit || v>limit || t>limit;
   // A wide strip can spend more space on halos than on the image. Find

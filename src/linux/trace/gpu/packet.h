@@ -3,7 +3,7 @@
 #include "../transport.h"
 #include "../maps.h"
 
-enum { PageWidth=8192, MaxPages=8192 };
+enum { PageWidth=8192, MaxPages=16384 };
 typedef struct {
   Storage buffer;
   WGPUTexture texture;

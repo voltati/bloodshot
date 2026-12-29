@@ -170,6 +170,7 @@ Compute *bs_compute(void) {
   WGPUDeviceDescriptor dd=WGPU_DEVICE_DESCRIPTOR_INIT;
   WGPULimits big_limits=WGPU_LIMITS_INIT;
   big_limits.maxStorageBufferBindingSize=BS_STORAGE_LIMIT; big_limits.maxBufferSize=BS_STORAGE_LIMIT;
+  big_limits.maxTextureDimension2D=16384;
   dd.requiredLimits=&big_limits;
   dd.deviceLostCallbackInfo.mode=WGPUCallbackMode_AllowSpontaneous;
   dd.deviceLostCallbackInfo.callback=device_lost;
