@@ -168,6 +168,10 @@ Compute *bs_compute(void) {
     if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr,"compute: %s\n",g->adapter);
   } else g->software=true;
   WGPUDeviceDescriptor dd=WGPU_DEVICE_DESCRIPTOR_INIT;
+  WGPULimits big_limits=WGPU_LIMITS_INIT;
+  big_limits.maxStorageBufferBindingSize=BS_STORAGE_LIMIT;
+  big_limits.maxBufferSize=BS_STORAGE_LIMIT;
+  dd.requiredLimits=&big_limits;
   dd.deviceLostCallbackInfo.mode=WGPUCallbackMode_AllowSpontaneous;
   dd.deviceLostCallbackInfo.callback=device_lost;
   dd.deviceLostCallbackInfo.userdata1=&tls_compute;

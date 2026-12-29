@@ -28,7 +28,7 @@ typedef struct {
   Storage storage;
   size_t offset;
 } Binding;
-#define BS_STORAGE_LIMIT (128ull << 20)
+#define BS_STORAGE_LIMIT (1024ull << 20)
 #pragma GCC visibility push(hidden)
 Compute *bs_compute(void);
 WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry);
