@@ -34,7 +34,7 @@ moving mesh per frame.
 | 40.5 | The stern goes under | `shot_plunge` |
 
 Build them with `./scripts/bloodshot build titanic`. The entry point is
-`bloodshot.titanic.main`, and `--spp` sets the paths per pixel.
+`bloodshot.titanic.main`, and `--set spp=32` sets the paths per pixel.
 
 This is the working version of 29 December 2026, newer than the film on the site. The
 six-shot cut passes the Blood type check, but has not been rendered on its own.
