@@ -123,6 +123,15 @@ static void uncaptured(WGPUDevice const *,WGPUErrorType type,WGPUStringView m,vo
   }
   atomic_store_explicit(&slot->uncaptured,2,memory_order_release);
 }
+// Without ray queries the shader still walks its own tree, so ask again without them.
+static bool refused(Compute *g,WGPUDeviceDescriptor *dd) {
+  if (!g->queries || is_lost(g)) return false;
+  fprintf(stderr,"compute: no device with ray queries (%s)\n",g->error);
+  g->queries=false;
+  g->error[0]=0;
+  dd->requiredFeatureCount=0;
+  return true;
+}
 Compute *bs_compute(void) {
   Compute *g=&tls_compute.gpu;
   if (is_lost(g)) {
@@ -180,9 +189,23 @@ Compute *bs_compute(void) {
   WGPURequestDeviceCallbackInfo dcb=WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
   dcb.mode=WGPUCallbackMode_AllowSpontaneous;
   dcb.callback=device; dcb.userdata1=&w;
-  w.done=false;
-  wgpuAdapterRequestDevice(w.adapter,&dd,dcb);
-  if (wait(&w)) {
+#ifdef WGPU_NATIVE_ACCELERATION_STRUCTURES
+  // BLOODSHOT_RAY_QUERY=1 traces with the ray tracing hardware, 2 also refuses to go on without it.
+  const char *want=getenv("BLOODSHOT_RAY_QUERY");
+  const WGPUFeatureName rays=(WGPUFeatureName)WGPUNativeFeature_RayQuery;
+  if (want && (*want=='1' || *want=='2')) {
+    g->queries=wgpuAdapterHasFeature(w.adapter,rays);
+    if (!g->queries) fprintf(stderr,"compute: this Vulkan driver has no ray queries\n");
+    dd.requiredFeatures=&rays; dd.requiredFeatureCount=g->queries;
+  }
+#endif
+  bool ok;
+  do {
+    w.done=false;
+    wgpuAdapterRequestDevice(w.adapter,&dd,dcb);
+    ok=wait(&w);
+  } while (!ok && refused(g,&dd));
+  if (ok) {
     g->queue=wgpuDeviceGetQueue(g->device);
     if (!g->queue) {
       wgpuDeviceRelease(g->device);
@@ -225,10 +248,10 @@ bool bs_pop(Compute *gpu) {
 }
 // The film-only shader skips the index checks wgpu writes into shaders. The driver's own buffer checks stay on.
 extern WGPUShaderModule wgpuDeviceCreateShaderModuleTrusted(WGPUDevice,WGPUShaderModuleDescriptor const *,WGPUShaderRuntimeChecks);
-static WGPUComputePipeline pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry,bool trusted) {
+static WGPUComputePipeline pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry,bool trusted,WGPUShaderRuntimeChecks checks) {
   if (!gpu || !gpu->device || is_lost(gpu)) return NULL;
   bs_push(gpu);
-  WGPUShaderModule m=trusted ? wgpuDeviceCreateShaderModuleTrusted(gpu->device,md,(WGPUShaderRuntimeChecks)0) : wgpuDeviceCreateShaderModule(gpu->device,md);
+  WGPUShaderModule m=trusted ? wgpuDeviceCreateShaderModuleTrusted(gpu->device,md,checks) : wgpuDeviceCreateShaderModule(gpu->device,md);
   if (!bs_pop(gpu) || !m) { if (m) wgpuShaderModuleRelease(m); return NULL; }
   WGPUComputePipelineDescriptor pd=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
   pd.compute.module=m;
@@ -239,13 +262,21 @@ static WGPUComputePipeline pipeline(Compute *gpu,const WGPUShaderModuleDescripto
   if (!bs_pop(gpu)) { if (pipe) wgpuComputePipelineRelease(pipe); return NULL; }
   return pipe;
 }
-WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry) { return pipeline(gpu,md,entry,false); }
+WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry) { return pipeline(gpu,md,entry,false,0); }
 WGPUComputePipeline bs_wgsl_film(Compute *gpu,const char *source,const char *entry) {
   WGPUShaderSourceWGSL wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
   wgsl.code=(WGPUStringView){source,strlen(source)};
   WGPUShaderModuleDescriptor md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
   md.nextInChain=&wgsl.chain;
-  return pipeline(gpu,&md,entry,true);
+  return pipeline(gpu,&md,entry,true,0);
+}
+// For source that validates its own rays, without wgpu's tracking of each query. Bounds checks and loop limits stay.
+WGPUComputePipeline bs_wgsl_queries(Compute *gpu,const char *source,const char *entry) {
+  WGPUShaderSourceWGSL wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
+  wgsl.code=(WGPUStringView){source,strlen(source)};
+  WGPUShaderModuleDescriptor md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+  md.nextInChain=&wgsl.chain;
+  return pipeline(gpu,&md,entry,true,WGPUShaderRuntimeChecks_BoundsChecks|WGPUShaderRuntimeChecks_ForceLoopBounding);
 }
 WGPUComputePipeline bs_wgsl(Compute *gpu,const char *source,const char *entry) {
   WGPUShaderSourceWGSL wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
@@ -279,6 +310,26 @@ bool bs_upload(Compute *gpu,Storage *b,const void *data,size_t n) {
   wgpuQueueWriteBuffer(gpu->queue,b->handle,0,data,n);
   return true;
 }
+// Submits the commands so far, waits for them and opens the next encoder.
+// Call it between bs_push and bs_pop. wgpu aborts the process when it is given
+// an invalid command buffer, so recording errors have to surface first.
+bool bs_flush(Compute *gpu,WGPUCommandEncoder *enc) {
+  WGPUCommandBuffer cb=wgpuCommandEncoderFinish(*enc,NULL);
+  wgpuCommandEncoderRelease(*enc);
+  *enc=NULL;
+  bool ok=bs_pop(gpu) && cb;
+  bs_push(gpu);
+  if (ok) {
+    wgpuQueueSubmit(gpu->queue,1,&cb);
+    wgpuDevicePoll(gpu->device,true,NULL);
+    if (gpu->instance) wgpuInstanceProcessEvents(gpu->instance);
+    ok=bs_pop(gpu);
+    bs_push(gpu);
+  }
+  if (cb) wgpuCommandBufferRelease(cb);
+  if (ok) *enc=wgpuDeviceCreateCommandEncoder(gpu->device,NULL);
+  return *enc!=NULL;
+}
 bool bs_dispatch(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline pipe,
                  const Binding *args,unsigned count,unsigned nx,unsigned ny,unsigned nz) {
   // Up to eight storage buffers and one batch uniform.
@@ -293,7 +344,7 @@ bool bs_dispatch_inputs(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline 
                         const Binding *args,unsigned mask,const Extras *extra,unsigned nx,unsigned ny,unsigned nz) {
   if (!gpu || !gpu->device || is_lost(gpu) || !pipe || !enc || (mask&~511u) || (mask && !args) || !nx || !ny || !nz || nx>65535 || ny>65535 || nz>65535)
     return false;
-  WGPUBindGroupEntry entries[15];
+  WGPUBindGroupEntry entries[16];
   unsigned count=0;
   for (unsigned j=0;mask;j++,mask>>=1) {
     if (!(mask&1)) continue;
@@ -306,7 +357,7 @@ bool bs_dispatch_inputs(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline 
     item->size=args[j].storage.size-args[j].offset;
   }
   if (extra) {
-    if (extra->count>6) return false;
+    if (extra->count>7) return false;
     memcpy(entries+count,extra->entries,extra->count*sizeof *entries);
     count+=extra->count;
   }

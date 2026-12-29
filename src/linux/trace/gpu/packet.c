@@ -6,8 +6,10 @@
 #include "../reservoir.h"
 #include "../probes.h"
 
+static _Atomic int state=-1;
+// The hardware tests triangles itself, so the rows would only take memory.
+void pt_no_triangle_rows(void) { state=0; }
 bool pt_triangle_rows(void) {
-  static _Atomic int state=-1;
   int on=state;
   if (on<0) { const char *v=getenv("BLOODSHOT_TRIANGLE_ROWS"); state=on=v && *v=='1'; }
   return on;
@@ -37,16 +39,22 @@ typedef struct {
   size_t base,offset,nn,nw;
   V eye;
 } Stream;
-static void emit(Stream *s,const Tree *tree,unsigned i,const Bank *bank,const Span *span) {
+// `rest` keeps only the draws that hardware ray queries leave out, and drops
+// the subtrees where nothing remains.
+static void emit(Stream *s,const Tree *tree,unsigned i,const Bank *bank,const Span *span,const World *rest) {
+  size_t mark=s->nn;
   Node n=tree->nodes[i],*dst=s->nodes+s->nn++;
   *dst=n;
   if (n.count) {
-    dst->start=s->offset+s->nw;
-    s->words[s->nw++]=n.count;
+    size_t head=s->nw++;
+    dst->start=s->offset+head;
+    uint32_t kept=0;
     bool rows=span && pt_triangle_rows();
     if (rows) s->nw+=3;
     for (size_t k=n.start;k<n.start+n.count;k++) {
       unsigned id=tree->order[k];
+      if (rest && !rest->objects[id].rope) continue;
+      kept++;
       if (span) {
         const uint32_t *ix=bank->indices+span->index+3*id;
         for (int j=0;j<3;j++)
@@ -54,6 +62,8 @@ static void emit(Stream *s,const Tree *tree,unsigned i,const Bank *bank,const Sp
       }
       s->words[s->nw++]=id;
     }
+    s->words[head]=kept;
+    if (!kept) { s->nw=head; s->nn=mark; return; }
     if (rows) for (size_t k=n.start;k<n.start+n.count;k++) {
       const uint32_t *ix=bank->indices+span->index+3*tree->order[k];
       const float *v=s->poses ? s->poses : bank->vertices+8ull*span->start;
@@ -72,16 +82,29 @@ static void emit(Stream *s,const Tree *tree,unsigned i,const Bank *bank,const Sp
       V db=vmax(rgb(0),vmax(b.min-s->eye,s->eye-b.max));
       r=dot(db,db)<dot(da,da);
     }
-    emit(s,tree,n.start+r,bank,span);
-    emit(s,tree,n.start+1-r,bank,span);
+    emit(s,tree,n.start+r,bank,span,rest);
+    emit(s,tree,n.start+1-r,bank,span,rest);
+    if (s->nn==mark+1) { s->nn=mark; return; }
   }
   dst->count=s->base+s->nn;
 }
-static void append(Stream *s,const Tree *tree,const Bank *bank,const Span *span) {
+static void append(Stream *s,const Tree *tree,const Bank *bank,const Span *span,const World *rest) {
+  if (tree->plain) { // nothing walks it, see pt_split
+    Node n=tree->nodes[0];
+    n.start=s->offset+s->nw; n.count=UINT32_MAX;
+    s->nodes[s->nn++]=n;
+    s->words[s->nw++]=0;
+    return;
+  }
   size_t first=s->nn;
-  emit(s,tree,0,bank,span);
+  emit(s,tree,0,bank,span,rest);
   for (size_t j=first;j<s->nn;j++)
     if (s->nodes[j].count==s->base+s->nn) s->nodes[j].count=UINT32_MAX;
+}
+// A ray query reports a triangle by its position in the mesh, not in a leaf.
+static void triples(Stream *s,const Bank *bank,const Span *span) {
+  const uint32_t *ix=bank->indices+span->index;
+  for (uint32_t k=0;k<span->length/3*3;k++) s->words[s->nw++]=span->start+ix[k];
 }
 // Each binary SAH has (nodes + 1) / 2 leaves, each with one length word.
 static size_t aligned(size_t n) { return (n+3)&~(size_t)3; }
@@ -92,9 +115,18 @@ static bool roomy(const Bank *bank,size_t j) {
 // A mesh that moves gets room for the largest tree of its triangles, so a
 // new pose never shifts its neighbours. The others are packed exactly.
 static void size_mesh(Layout *p,const Mesh *m,bool room) {
-  size_t n=m->span.length/3,used=room && m->tree.used ? 2*n-1 : m->tree.used;
+  size_t n=m->span.length/3;
+  if (m->tree.plain) { // the triples and one empty leaf
+    if (room) p->words=aligned(p->words);
+    p->nodes++;
+    p->words+=1+(p->triangles ? 3*n : 0);
+    if (room) p->words=aligned(p->words);
+    return;
+  }
+  size_t used=room && m->tree.used ? 2*n-1 : m->tree.used;
   if (room) p->words=aligned(p->words);
   p->nodes+=used;
+  if (p->triangles) p->words+=3*n;
   // With rows a leaf has four words, then four of indices and twelve of rows per triangle.
   p->words+=pt_triangle_rows() ? 4*((used+1ull)/2)+16ull*n : (used+1ull)/2+4ull*n;
   if (room) p->words=aligned(p->words);
@@ -119,7 +151,7 @@ static bool mat_ext_active(const BsMatExt *ext,bool visible) {
                  ext->weave_warp || ext->weft_finish || ext->weft_anisotropy!=0.f ||
                  ext->specular_aa!=0.f || ext->sheer || ext->fiber_tt || ext->fiber_tint);
 }
-const char *pt_layout(const Exposure *e,Layout *p) {
+const char *pt_layout(const Exposure *e,bool triangles,Layout *p) {
   const World *w=e->world;
   const Bank *bank=w->bank;
   if (w->spheres) return "Scene3D SphereCloud3D is unsupported on wgpu";
@@ -142,7 +174,7 @@ const char *pt_layout(const Exposure *e,Layout *p) {
       return "Scene3D MatExt is unsupported on wgpu";
   if (e->width>65535*8) return "Scene3D width exceeds wgpu dispatch limit";
   if (w->count*sizeof(DrawPacket)>BS_STORAGE_LIMIT) return "Scene3D draws exceed a 128 MiB wgpu binding";
-  *p=(Layout){.vertices=bank->packed_nv/8};
+  *p=(Layout){.vertices=bank->packed_nv/8,.triangles=triangles};
   for (size_t j=0;j<bank->ns/4;j++)
     size_mesh(p,bank->meshes+j,roomy(bank,j));
   p->words=aligned(p->words);
@@ -199,12 +231,12 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
   // The bank is resident except for meshes stamped after the device's version.
   // Replace all of it when the device missed a change of the bank itself, or
   // when a changed mesh has no room in its slot.
-  bool replace=b->bank_version<bank->prefix || p->paged!=(b->nodes.view!=NULL) ||
+  bool replace=b->bank_version<bank->prefix || p->paged!=(b->nodes.view!=NULL) || p->triangles!=b->triangles ||
                nodes>b->nodes.capacity || words>b->indices.capacity || vertices>b->vertices.capacity;
   for (size_t j=0;j<meshes && !replace;j++) {
     const Mesh *mesh=bank->meshes+j;
     if (mesh->stamp<=b->bank_version || !mesh->tree.used) continue;
-    Layout size={0};
+    Layout size={.triangles=p->triangles};
     size_mesh(&size,mesh,roomy(bank,j));
     replace=size.nodes>b->slots[j].nodes || size.words>b->slots[j].words;
   }
@@ -222,7 +254,8 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
     words=with_slack(words,aligned(p->words/16)*4,p->paged);
     if (!pt_reserve(g,&b->nodes,p->paged,nodes) || !pt_reserve(g,&b->indices,p->paged,words) ||
         !pt_reserve(g,&b->vertices,p->paged,vertices)) return "cannot reserve Scene3D geometry";
-    Layout at={0};
+    Layout at={.triangles=p->triangles};
+    b->triangles=p->triangles;
     for (size_t j=0;j<meshes;j++) {
       Layout end=at;
       bool room=roomy(bank,j);
@@ -256,7 +289,8 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
     const struct Slot *slot=b->slots+j;
     if (replace) { s.nn=slot->node; s.nw=slot->word; }
     else { s.base=slot->node; s.offset=slot->word; s.nn=s.nw=0; }
-    append(&s,&mesh->tree,bank,&mesh->span);
+    if (p->triangles) triples(&s,bank,&mesh->span); // first, so the tree may change its size
+    append(&s,&mesh->tree,bank,&mesh->span,NULL);
     if (replace) continue;
     while (s.nw&3) s.words[s.nw++]=0;
     pt_write(g,&b->nodes,s.base*sizeof(Node),s.nodes,s.nn*sizeof(Node));
@@ -273,7 +307,7 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
   for (unsigned j=0;j<w->count;j++) {
     const Object *o=w->objects+j;
     const Mesh *mesh=o->canopy;
-    if (!mesh) { draws[j].mesh=b->roots[o->mesh]; continue; }
+    if (!mesh) { draws[j].mesh=p->triangles && !o->rope ? b->slots[o->mesh].word : b->roots[o->mesh]; continue; }
     // Instances can share a rest mesh but not a pose: move both endpoints
     // together and use absolute indices just like any other swept BLAS.
     draws[j].mesh=s.base+s.nn;
@@ -281,13 +315,14 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
     size_t count=2ull*(span.count&CountMask);
     span.start=next;
     s.poses=mesh->posed;
-    append(&s,&mesh->tree,bank,&span);
+    append(&s,&mesh->tree,bank,&span,NULL);
     s.poses=NULL;
     pt_write(g,&b->vertices,next*32,mesh->posed,count*32);
     next+=count;
   }
   batch->top=s.base+s.nn;
-  append(&s,&w->tree,bank,NULL);
+  append(&s,&w->tree,bank,NULL,p->triangles ? w : NULL);
+  if (batch->top==s.base+s.nn) batch->top=UINT32_MAX;
   pt_write(g,&b->nodes,s.base*sizeof(Node),s.nodes,s.nn*sizeof(Node));
   free(s.nodes);
   while (s.nw&3) s.words[s.nw++]=0;

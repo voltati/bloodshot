@@ -1,0 +1,97 @@
+Backport of https://github.com/gfx-rs/wgpu/pull/11270 to wgpu-core 29.0.3.
+Fixes https://github.com/gfx-rs/wgpu/issues/9306: wgpu maps a readback buffer
+without a TRANSFER_WRITE -> HOST_READ barrier, so the CPU can read a stale frame.
+wgpu-core is MIT OR Apache-2.0. Drop this once wgpu-native ships the fix.
+
+--- a/src/device/queue.rs
++++ b/src/device/queue.rs
+@@ -512,6 +512,41 @@
+     }
+ }
+ 
++/// Backport of gfx-rs/wgpu#11270 (issue #9306).
++fn transition_to_map_read<'a>(
++    trackers: &mut track::DeviceTracker,
++    buffers: impl Iterator<Item = &'a Arc<Buffer>>,
++) -> Vec<(Arc<Buffer>, hal::StateTransition<wgt::BufferUses>)> {
++    buffers
++        .filter(|buffer| buffer.usage.contains(wgt::BufferUsages::MAP_READ))
++        .filter_map(|buffer| {
++            let transition = trackers
++                .buffers
++                .set_single(buffer, wgt::BufferUses::MAP_READ)?;
++            Some((buffer.clone(), transition.usage))
++        })
++        .collect()
++}
++
++fn record_map_read_transitions(
++    encoder: &mut dyn hal::DynCommandEncoder,
++    transitions: &[(Arc<Buffer>, hal::StateTransition<wgt::BufferUses>)],
++    snatch_guard: &SnatchGuard,
++) {
++    let barriers = transitions
++        .iter()
++        .filter_map(|(buffer, usage)| {
++            Some(hal::BufferBarrier {
++                buffer: buffer.raw(snatch_guard)?,
++                usage: usage.clone(),
++            })
++        })
++        .collect::<Vec<_>>();
++    if !barriers.is_empty() {
++        unsafe { encoder.transition_buffers(&barriers) };
++    }
++}
++
+ //TODO: move out common parts of write_xxx.
+ 
+ impl Queue {
+@@ -1327,6 +1362,27 @@
+                             break 'error Err(e.into());
+                         }
+ 
++                        let map_read_transitions = transition_to_map_read(
++                            &mut trackers,
++                            baked.trackers.buffers.used_resources(),
++                        );
++                        if !map_read_transitions.is_empty() {
++                            if let Err(e) = baked.encoder.open_pass(hal_label(
++                                Some("(wgpu internal) MapRead"),
++                                self.device.instance_flags,
++                            )) {
++                                break 'error Err(e.into());
++                            }
++                            record_map_read_transitions(
++                                baked.encoder.raw.as_mut(),
++                                &map_read_transitions,
++                                &snatch_guard,
++                            );
++                            if let Err(e) = baked.encoder.close() {
++                                break 'error Err(e.into());
++                            }
++                        }
++
+                         // Transition surface textures into `Present` state.
+                         // Note: we could technically do it after all of the command buffers,
+                         // but here we have a command encoder by hand, so it's easier to use it.
+@@ -1416,6 +1472,19 @@
+                 }
+             }
+ 
++            if pending_writes.is_recording {
++                let pending_writes = &mut *pending_writes;
++                let map_read_transitions = transition_to_map_read(
++                    &mut self.device.trackers.lock(),
++                    pending_writes.dst_buffers.values(),
++                );
++                record_map_read_transitions(
++                    pending_writes.command_encoder.as_mut(),
++                    &map_read_transitions,
++                    &snatch_guard,
++                );
++            }
++
+             match pending_writes.pre_submit(&self.device.command_allocator, &self.device, self) {
+                 Ok(Some(pending_execution)) => {
+                     active_executions.insert(0, pending_execution);

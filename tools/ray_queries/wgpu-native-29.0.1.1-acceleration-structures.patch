@@ -1,0 +1,387 @@
+Expose wgpu-core's acceleration structures to C, for WGSL ray queries.
+
+wgpu-core 29 builds bottom and top level acceleration structures, and
+wgpu-native already names the RayQuery feature, but its C API can neither
+enable an experimental feature nor create, build or bind a structure.
+wgpu.h defines WGPU_NATIVE_ACCELERATION_STRUCTURES when this is applied.
+
+A stopgap, licensed like wgpu-native (MIT OR Apache-2.0). wgpu-native has no such
+functions yet. Once its own API can build and bind a structure, drop this patch.
+
+diff --git a/build.rs b/build.rs
+index 0b5f174..0cffd19 100644
+--- a/build.rs
++++ b/build.rs
+@@ -25,6 +25,7 @@ fn main() {
+         ("WGPUAdapter", "WGPUAdapterImpl"),
+         ("WGPUBindGroup", "WGPUBindGroupImpl"),
+         ("WGPUBindGroupLayout", "WGPUBindGroupLayoutImpl"),
++        ("WGPUBlas", "WGPUBlasImpl"),
+         ("WGPUBuffer", "WGPUBufferImpl"),
+         ("WGPUCommandBuffer", "WGPUCommandBufferImpl"),
+         ("WGPUCommandEncoder", "WGPUCommandEncoderImpl"),
+@@ -44,6 +45,7 @@ fn main() {
+         ("WGPUSurface", "WGPUSurfaceImpl"),
+         ("WGPUTexture", "WGPUTextureImpl"),
+         ("WGPUTextureView", "WGPUTextureViewImpl"),
++        ("WGPUTlas", "WGPUTlasImpl"),
+     ];
+     let mut builder = bindgen::Builder::default()
+         .header("ffi/wgpu.h")
+diff --git a/ffi/wgpu.h b/ffi/wgpu.h
+index 4f7d4e0..5db4e78 100644
+--- a/ffi/wgpu.h
++++ b/ffi/wgpu.h
+@@ -39,6 +39,8 @@ typedef enum WGPUNativeSType
+     WGPUSType_PrimitiveStateExtras = 0x0003000A,
+     /** Identifies @ref WGPUSamplerDescriptorExtras. */
+     WGPUSType_SamplerDescriptorExtras = 0x0003000B,
++    /** Identifies @ref WGPUBindGroupEntryTlas. Not in upstream wgpu-native. */
++    WGPUSType_BindGroupEntryTlas = 0x0003F001,
+     WGPUNativeSType_Force32 = 0x7FFFFFFF
+ } WGPUNativeSType;
+ 
+@@ -1399,6 +1401,60 @@ typedef struct WGPUPrimitiveStateExtras
+ 
+ typedef void (*WGPULogCallback)(WGPULogLevel level, WGPUStringView message, void *userdata);
+ 
++/**
++ * Acceleration structures for WGSL ray queries. Not in upstream wgpu-native:
++ * callers test this macro, and request @ref WGPUNativeFeature_RayQuery.
++ */
++#define WGPU_NATIVE_ACCELERATION_STRUCTURES 1
++
++typedef struct WGPUBlasImpl* WGPUBlas WGPU_OBJECT_ATTRIBUTE;
++typedef struct WGPUTlasImpl* WGPUTlas WGPU_OBJECT_ATTRIBUTE;
++
++/** Required on the vertex and index buffers of a @ref WGPUBlasBuildEntry. */
++static const WGPUBufferUsage WGPUNativeBufferUsage_BlasInput = 0x0000000000000400;
++
++/** One geometry of opaque triangles: Float32x3 positions and Uint32 indices. */
++typedef struct WGPUBlasDescriptor
++{
++    WGPUStringView label;
++    uint32_t vertexCount;
++    uint32_t indexCount;
++} WGPUBlasDescriptor;
++
++typedef struct WGPUTlasDescriptor
++{
++    WGPUStringView label;
++    uint32_t maxInstances;
++} WGPUTlasDescriptor;
++
++/** Reads the counts given in the descriptor of @c blas. */
++typedef struct WGPUBlasBuildEntry
++{
++    WGPUBlas blas;
++    WGPUBuffer vertexBuffer;
++    uint64_t vertexStride;
++    uint32_t firstVertex;
++    WGPUBuffer indexBuffer;
++    uint32_t firstIndex;
++} WGPUBlasBuildEntry;
++
++typedef struct WGPUTlasInstance
++{
++    WGPUBlas blas;
++    /** Object to world: three rows of four. */
++    float transform[12];
++    /** Returned as @c instance_custom_data. The low 24 bits only. */
++    uint32_t customData;
++    uint8_t mask;
++} WGPUTlasInstance;
++
++/** Chain on a @ref WGPUBindGroupEntry that has no other resource. */
++typedef struct WGPUBindGroupEntryTlas
++{
++    WGPUChainedStruct chain;
++    WGPUTlas tlas;
++} WGPUBindGroupEntryTlas;
++
+ typedef enum WGPUNativeTextureFormat
+ {
+     /**
+@@ -1544,6 +1600,13 @@ extern "C"
+ 
+     WGPUShaderModule wgpuDeviceCreateShaderModuleTrusted(WGPUDevice device, WGPUShaderModuleDescriptor const * descriptor, WGPUShaderRuntimeChecks runtimeChecks);
+ 
++    WGPUBlas wgpuDeviceCreateBlas(WGPUDevice device, WGPUBlasDescriptor const * descriptor);
++    void wgpuBlasRelease(WGPUBlas blas);
++    WGPUTlas wgpuDeviceCreateTlas(WGPUDevice device, WGPUTlasDescriptor const * descriptor);
++    void wgpuTlasRelease(WGPUTlas tlas);
++    /** Builds every BLAS in `blases`, then `tlas` from `instances`. `tlas` may be NULL. */
++    void wgpuCommandEncoderBuildAccelerationStructures(WGPUCommandEncoder commandEncoder, size_t blasCount, WGPUBlasBuildEntry const * blases, WGPU_NULLABLE WGPUTlas tlas, size_t instanceCount, WGPUTlasInstance const * instances);
++
+ #ifdef __cplusplus
+ } // extern "C"
+ #endif
+diff --git a/src/acceleration.rs b/src/acceleration.rs
+new file mode 100644
+index 0000000..6e3cbad
+--- /dev/null
++++ b/src/acceleration.rs
+@@ -0,0 +1,179 @@
++//! C entry points for bottom and top level acceleration structures.
++//! wgpu-core implements them; upstream wgpu-native doesn't expose them yet.
++
++use crate::{
++    handle_error, id, native,
++    utils::{make_slice, string_view_into_label},
++    Context, ErrorSink,
++};
++use std::{iter, sync::Arc, thread};
++
++pub struct WGPUBlasImpl {
++    context: Arc<Context>,
++    id: id::BlasId,
++    size: wgt::BlasTriangleGeometrySizeDescriptor,
++}
++impl Drop for WGPUBlasImpl {
++    fn drop(&mut self) {
++        if !thread::panicking() {
++            self.context.blas_drop(self.id);
++        }
++    }
++}
++
++pub struct WGPUTlasImpl {
++    context: Arc<Context>,
++    pub(crate) id: id::TlasId,
++}
++impl Drop for WGPUTlasImpl {
++    fn drop(&mut self) {
++        if !thread::panicking() {
++            self.context.tlas_drop(self.id);
++        }
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuDeviceCreateBlas(
++    device: native::WGPUDevice,
++    descriptor: Option<&native::WGPUBlasDescriptor>,
++) -> native::WGPUBlas {
++    let device = device.as_ref().expect("invalid device");
++    let descriptor = descriptor.expect("invalid descriptor");
++    let size = wgt::BlasTriangleGeometrySizeDescriptor {
++        vertex_format: wgt::VertexFormat::Float32x3,
++        vertex_count: descriptor.vertexCount,
++        index_format: Some(wgt::IndexFormat::Uint32),
++        index_count: Some(descriptor.indexCount),
++        flags: wgt::AccelerationStructureGeometryFlags::OPAQUE,
++    };
++    let desc = wgt::CreateBlasDescriptor {
++        label: string_view_into_label(descriptor.label),
++        flags: wgt::AccelerationStructureFlags::PREFER_FAST_TRACE,
++        update_mode: wgt::AccelerationStructureUpdateMode::Build,
++    };
++    let (id, _, error) = device.context.device_create_blas(
++        device.id,
++        &desc,
++        wgt::BlasGeometrySizeDescriptors::Triangles {
++            descriptors: vec![size.clone()],
++        },
++        None,
++    );
++    if let Some(cause) = error {
++        handle_error(
++            &device.error_sink,
++            cause,
++            desc.label,
++            "wgpuDeviceCreateBlas",
++        );
++    }
++    Arc::into_raw(Arc::new(WGPUBlasImpl {
++        context: device.context.clone(),
++        id,
++        size,
++    }))
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuBlasRelease(blas: native::WGPUBlas) {
++    assert!(!blas.is_null(), "invalid blas");
++    Arc::decrement_strong_count(blas);
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuDeviceCreateTlas(
++    device: native::WGPUDevice,
++    descriptor: Option<&native::WGPUTlasDescriptor>,
++) -> native::WGPUTlas {
++    let device = device.as_ref().expect("invalid device");
++    let descriptor = descriptor.expect("invalid descriptor");
++    let desc = wgt::CreateTlasDescriptor {
++        label: string_view_into_label(descriptor.label),
++        max_instances: descriptor.maxInstances,
++        flags: wgt::AccelerationStructureFlags::PREFER_FAST_TRACE,
++        update_mode: wgt::AccelerationStructureUpdateMode::Build,
++    };
++    let (id, error) = device.context.device_create_tlas(device.id, &desc, None);
++    if let Some(cause) = error {
++        handle_error(
++            &device.error_sink,
++            cause,
++            desc.label,
++            "wgpuDeviceCreateTlas",
++        );
++    }
++    Arc::into_raw(Arc::new(WGPUTlasImpl {
++        context: device.context.clone(),
++        id,
++    }))
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuTlasRelease(tlas: native::WGPUTlas) {
++    assert!(!tlas.is_null(), "invalid tlas");
++    Arc::decrement_strong_count(tlas);
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuCommandEncoderBuildAccelerationStructures(
++    command_encoder: native::WGPUCommandEncoder,
++    blas_count: usize,
++    blases: *const native::WGPUBlasBuildEntry,
++    tlas: native::WGPUTlas,
++    instance_count: usize,
++    instances: *const native::WGPUTlasInstance,
++) {
++    let encoder = command_encoder.as_ref().expect("invalid command encoder");
++    let error_sink: &ErrorSink = &encoder.error_sink;
++    let blas_iter = make_slice(blases, blas_count).iter().map(|entry| {
++        let blas = entry.blas.as_ref().expect("invalid blas");
++        let geometry = wgc::ray_tracing::BlasTriangleGeometry {
++            size: &blas.size,
++            vertex_buffer: entry
++                .vertexBuffer
++                .as_ref()
++                .expect("invalid vertex buffer")
++                .id,
++            index_buffer: Some(entry.indexBuffer.as_ref().expect("invalid index buffer").id),
++            transform_buffer: None,
++            first_vertex: entry.firstVertex,
++            vertex_stride: entry.vertexStride,
++            first_index: Some(entry.firstIndex),
++            transform_buffer_offset: None,
++        };
++        wgc::ray_tracing::BlasBuildEntry {
++            blas_id: blas.id,
++            geometries: wgc::ray_tracing::BlasGeometries::TriangleGeometries(Box::new(iter::once(
++                geometry,
++            ))),
++        }
++    });
++    let instances = make_slice(instances, instance_count);
++    let tlas_iter = tlas
++        .as_ref()
++        .into_iter()
++        .map(|tlas| wgc::ray_tracing::TlasPackage {
++            tlas_id: tlas.id,
++            instances: Box::new(instances.iter().map(|instance| {
++                Some(wgc::ray_tracing::TlasInstance {
++                    blas_id: instance.blas.as_ref().expect("invalid blas").id,
++                    transform: &instance.transform,
++                    custom_data: instance.customData,
++                    mask: instance.mask,
++                })
++            })),
++            lowest_unmodified: 0,
++        });
++    if let Err(cause) = encoder
++        .context
++        .command_encoder_build_acceleration_structures(encoder.id, blas_iter, tlas_iter)
++    {
++        handle_error(
++            error_sink,
++            cause,
++            None,
++            "wgpuCommandEncoderBuildAccelerationStructures",
++        );
++    }
++}
+diff --git a/src/conv.rs b/src/conv.rs
+index f7e51f9..5e01e5a 100644
+--- a/src/conv.rs
++++ b/src/conv.rs
+@@ -475,13 +475,19 @@ pub(crate) unsafe fn map_device_descriptor<'a>(
+     wgt::DeviceDescriptor<wgc::Label<'a>>,
+     Option<UncapturedErrorCallback>,
+ ) {
++    let required_features =
++        map_features(make_slice(des.requiredFeatures, des.requiredFeatureCount));
++    let ray_query = required_features.contains(wgt::Features::EXPERIMENTAL_RAY_QUERY);
++    // The default limits allow no acceleration structures at all.
++    let base_limits = if ray_query {
++        base_limits.using_minimum_supported_acceleration_structure_values()
++    } else {
++        base_limits
++    };
+     (
+         wgt::DeviceDescriptor {
+             label: string_view_into_label(des.label),
+-            required_features: map_features(make_slice(
+-                des.requiredFeatures,
+-                des.requiredFeatureCount,
+-            )),
++            required_features,
+             required_limits: match unsafe { des.requiredLimits.as_ref() } {
+                 Some(required_limits) => unsafe {
+                     follow_chain!(
+@@ -494,7 +500,12 @@ pub(crate) unsafe fn map_device_descriptor<'a>(
+             // TODO(wgpu.h)
+             memory_hints: Default::default(),
+             trace: Default::default(),
+-            experimental_features: wgt::ExperimentalFeatures::disabled(),
++            experimental_features: if ray_query {
++                // SAFETY: the caller asked for an experimental feature by name.
++                unsafe { wgt::ExperimentalFeatures::enabled() }
++            } else {
++                wgt::ExperimentalFeatures::disabled()
++            },
+         },
+         match des.uncapturedErrorCallbackInfo.callback {
+             None => None,
+@@ -1565,7 +1576,18 @@ pub fn to_native_composite_alpha_mode(
+ pub fn map_bind_group_entry<'a>(
+     entry: &'a native::WGPUBindGroupEntry,
+     extras: Option<&native::WGPUBindGroupEntryExtras>,
++    tlas: Option<&native::WGPUBindGroupEntryTlas>,
+ ) -> wgc::binding_model::BindGroupEntry<'a> {
++    if let Some(tlas) = tlas {
++        return wgc::binding_model::BindGroupEntry {
++            binding: entry.binding,
++            resource: wgc::binding_model::BindingResource::AccelerationStructure(
++                unsafe { tlas.tlas.as_ref() }
++                    .expect("invalid tlas for bind group entry")
++                    .id,
++            ),
++        };
++    }
+     if let Some(buffer) = unsafe { entry.buffer.as_ref() } {
+         return wgc::binding_model::BindGroupEntry {
+             binding: entry.binding,
+diff --git a/src/lib.rs b/src/lib.rs
+index ba92673..bdfe861 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -30,6 +30,8 @@ use wgc::{
+ 
+ use crate::conv::map_primitive_state;
+ 
++mod acceleration;
++pub use acceleration::*;
+ pub mod conv;
+ pub mod logging;
+ pub mod unimplemented;
+@@ -1905,7 +1907,8 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
+         .iter()
+         .map(|entry| {
+             follow_chain!(map_bind_group_entry((entry),
+-                WGPUSType_BindGroupEntryExtras => native::WGPUBindGroupEntryExtras)
++                WGPUSType_BindGroupEntryExtras => native::WGPUBindGroupEntryExtras,
++                WGPUSType_BindGroupEntryTlas => native::WGPUBindGroupEntryTlas)
+             )
+         })
+         .collect::<Vec<_>>();

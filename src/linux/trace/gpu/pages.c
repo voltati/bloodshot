@@ -13,7 +13,11 @@ bool pt_reserve(Compute *g,Table *t,bool paged,size_t bytes) {
   if (t->capacity>=bytes && paged==(t->view!=NULL)) return true;
   clear(t);
   if (!paged) {
-    if (!bs_reserve(g,&t->buffer,bytes,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst)) return false;
+    WGPUBufferUsage usage=WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst;
+#ifdef WGPU_NATIVE_ACCELERATION_STRUCTURES
+    if (g->queries) usage|=WGPUNativeBufferUsage_BlasInput; // hardware trees are built from these tables
+#endif
+    if (!bs_reserve(g,&t->buffer,bytes,usage)) return false;
     t->capacity=t->buffer.size;
     return true;
   }

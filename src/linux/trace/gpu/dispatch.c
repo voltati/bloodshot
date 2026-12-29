@@ -30,6 +30,9 @@ static const char pages[]={
 static const char hearth[]={
 #embed "plume.wgsl.inc"
 ,0};
+static const char query[]={
+#embed "query.wgsl.inc"
+,0};
 static const char kernels[]={
 #embed "film.wgsl.inc"
 ,
@@ -70,7 +73,7 @@ static const char kernels[]={
 
 enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64, GridOn=128,
        PaneOn=256, StarOn=512, PaintOn=1024, LocalOn=2048, SkinOn=4096, FiberOn=8192, FuzzOn=16384, PomOn=32768, Paged=65536,
-           FireOn=131072, MediaOn=262144, Cache=12 };
+           FireOn=131072, MediaOn=262144, QueryOn=524288, Cache=12 };
 typedef struct {
   uint64_t used;
   unsigned key;
@@ -160,6 +163,8 @@ static unsigned capability(const Exposure *e) {
 }
 #include "film_guard.h"
 #include "film_shader.h"
+// Every draw is in the hardware structure, so the shader walk is left out. Above FilmOn.
+enum { RopeOff=1u<<21 };
 // A bounded LRU of entry points. A generic spatial PSO may include grid
 // and DI code but must never issue or compile these passes on an empty grid.
 static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool bake) {
@@ -183,23 +188,30 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     const char *media_hdr=key&MediaOn ? "const hasMedia=true;\n" : "const hasMedia=false;\n";
     const char *header=key&Paged ? pages : tables;
     size_t tlen=strlen(thermal),mlen=strlen(media_hdr),hlen=strlen(header);
-    char *source=malloc(640+tlen+mlen+hlen+sizeof kernels);
+    const char *walk=key&QueryOn ? query :
+      "fn hardware(r:Ray,mask:u32,start:f32,end:f32)->Hit {return Hit(end,vec2f(0),none,none);}\n";
+    size_t wlen=strlen(walk);
+    char *source=malloc(1024+tlen+mlen+hlen+wlen+sizeof kernels);
     if (!source) return NULL;
-    int n=0;
+    // WGSL wants its enable directives before any declaration.
+    int n=snprintf(source,1024,"%sconst hasQuery=%s;\nconst hasRope=%s;\n",key&QueryOn ? "enable wgpu_ray_query;\n" : "",
+                   key&QueryOn ? "true" : "false",key&RopeOff ? "false" : "true");
     for (unsigned i=0;i<sizeof flags/sizeof flags[0];i++) {
-      int written=snprintf(source+n,512-n,"const has%s=%s;\n",flags[i],key&(1u<<i) ? "true" : "false");
-      if (written<0 || n+written>=512) { free(source); return NULL; }
+      int written=snprintf(source+n,1024-n,"const has%s=%s;\n",flags[i],key&(1u<<i) ? "true" : "false");
+      if (written<0 || n+written>=1024) { free(source); return NULL; }
       n+=written;
     }
-    int rows=snprintf(source+n,640-n,"const triangleRows=%s;\n",pt_triangle_rows() ? "true" : "false");
-    if (rows<0 || n+rows>=640) { free(source); return NULL; }
+    int rows=snprintf(source+n,1024-n,"const triangleRows=%s;\n",pt_triangle_rows() ? "true" : "false");
+    if (rows<0 || n+rows>=1024) { free(source); return NULL; }
     size_t pos=(size_t)n+(size_t)rows;
     memcpy(source+pos,thermal,tlen);
     pos+=tlen;
     memcpy(source+pos,media_hdr,mlen);
     pos+=mlen;
     memcpy(source+pos,header,hlen);
-    memcpy(source+pos+hlen,kernels,sizeof kernels);
+    pos+=hlen;
+    memcpy(source+pos,walk,wlen);
+    memcpy(source+pos+wlen,kernels,sizeof kernels);
     if (key&FilmOn) {
       // Film pipelines have their own cache key, so a refusal never leaves the present shader under it.
       char *film=film_text(source,key&~FilmOn);
@@ -209,9 +221,10 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
       if (!p->path) { film_refuse(key); g->error[0]=0; *p=(Kernels){0}; return compile(g,sc,key&~FilmOn,seed,bake); }
       goto tables_ready;
     }
-    bool ok=(p->path || (p->path=bs_wgsl(g,source,"trace"))!=NULL) &&
-            (!seed || p->seed || (p->seed=bs_wgsl(g,source,"seed"))!=NULL) &&
-            (!bake || p->bake || (p->bake=bs_wgsl(g,source,"bake"))!=NULL);
+    WGPUComputePipeline (*make)(Compute *,const char *,const char *)=key&QueryOn ? bs_wgsl_queries : bs_wgsl;
+    bool ok=(p->path || (p->path=make(g,source,"trace"))!=NULL) &&
+            (!seed || p->seed || (p->seed=make(g,source,"seed"))!=NULL) &&
+            (!bake || p->bake || (p->bake=make(g,source,"bake"))!=NULL);
     free(source);
     if (!ok) return NULL;
   }
@@ -276,6 +289,7 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
     return "cannot upload wgpu trace tables";
   }
   if (err) return err;
+  if (key&RopeOff && packet.top!=UINT32_MAX) return "a draw is missing from the hardware structure";
   unsigned count=(unsigned)e->world->c[BS_CAM_SPP];
   const World *w=e->world;
   if (c[BS_CAM_HISTORY_COUNT] || w->stellar) count=hi(count,c[BS_CAM_EDGE_BUDGET]);
@@ -307,6 +321,7 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
     return "cannot allocate wgpu path fields";
   Extras extra={0};
   err=pt_volume(g,b,w,&packet,&extra);
+  if (!err && key&QueryOn) err=pt_query(g,b,w,&extra);
   if (err) return err;
   // Keep Pixel at 96 bytes: store the optional glossy lobe plane right after
   // the diffuse strip, and the optional eye-media AOV plane right after that.
@@ -474,10 +489,11 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
     size_t volume=8ull*v->width*v->height*v->depth;
     fprintf(stderr,"trace: wgpu %ux%u, %u spp, %u strips, %u batches (rows %u..%u, spp %u..%u, peak %.1f ms), "
             "variant=%u, DI=%u grids=%u, buffers=%zu B, pages=%zu B, volume=%zu B, "
-            "geometry write=%zu B, atlas write=%zu B\n",
+            "geometry write=%zu B, atlas write=%zu B, rays=%s\n",
             e->width,e->height,count,strips,batches,seen_min_rows,seen_max_rows,seen_min_spp,seen_max_spp,peak_ms,
             key,packet.di_fields,passes,allocated+(layout->paged ? 0 : table),layout->paged ? table : 0,volume,
-            b->vertices.written+b->nodes.written+b->indices.written,b->atlas.written);
+            b->vertices.written+b->nodes.written+b->indices.written,b->atlas.written,
+            !(key&QueryOn) ? "shader" : key&RopeOff ? "hardware" : "hardware and shader");
   }
   free(out); free(batch);
   return err;
@@ -504,7 +520,7 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
   bool force=mode && !strcmp(mode,"wgpu");
   if (mode && !force && strcmp(mode,"auto")) return "BLOODSHOT_TRACE must be auto, cpu or wgpu";
   Layout layout;
-  const char *err=pt_layout(e,&layout);
+  const char *err=pt_layout(e,false,&layout);
   if (err) {
     if (force) {
       if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr,"trace: failed (%s)\n",err);
@@ -525,6 +541,36 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
   unsigned key=capability(e);
   if (!s->device) s->device=calloc(1,sizeof(TraceBuffers));
   if (!s->device) return "cannot allocate wgpu path state";
+  const char *want=getenv("BLOODSHOT_RAY_QUERY");
+  bool strict=want && *want=='2';
+  Layout wide;
+  if (g->queries) {
+    bool rest;
+    pt_no_triangle_rows();
+    err=pt_layout(e,true,&wide);
+    if (!err) {
+      bool any=pt_split(e->world,&rest),plain=false;
+      const World *w=e->world;
+      for (unsigned j=0;rest && j<w->count && !plain;j++)
+        plain=w->objects[j].rope && !w->objects[j].canopy && w->bank->meshes[w->objects[j].mesh].tree.plain;
+      // The shader has to walk such a draw, so the real trees come back for good.
+      if (plain) {
+        fprintf(stderr,"trace: a draw stays in the shader, building all trees\n");
+        if (!pt_full_trees(&s->bank)) return "cannot build Scene3D trees";
+        err=pt_layout(e,true,&wide);
+      }
+      if (!err && !any) err="no draw fits the hardware structure";
+    }
+    if (!err) err=trace(g,s->device,key|QueryOn|(rest ? 0 : RopeOff)|(wide.paged ? Paged : 0),e,&wide);
+    if (!err) { *active=true; return NULL; }
+    // Lost devices and full memory also fail below, with their own message.
+    fprintf(stderr,"trace: hardware ray queries off (%s%s%s)\n",err,g->error[0] ? ": " : "",g->error);
+    if (strict) return g->error[0] ? g->error : err;
+    pt_query_clear(s->device);
+    g->queries=false;
+    g->error[0]=0;
+    if ((err=pt_layout(e,false,&layout))) return err;
+  } else if (strict) return "BLOODSHOT_RAY_QUERY=2, but this device has no ray queries";
   if (layout.paged) key|=Paged;
   err=trace(g,s->device,key,e,&layout);
   *active=!err;

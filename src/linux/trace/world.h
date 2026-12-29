@@ -54,6 +54,7 @@ typedef struct {
   uint32_t used;
   Packed *packed;
   size_t cost;
+  bool plain; // one leaf that holds everything: only the bounds are of use
 } Tree;
 typedef struct { uint32_t start,count,index,length; } Span;
 typedef struct {
@@ -84,6 +85,7 @@ typedef struct {
   Axes dual;
   uint32_t mesh,mask;
   bool moves,null_med;
+  bool rope; // traced by the shader although hardware ray queries are on
   float area,pmf,cdf;
 } Object;
 typedef struct {
@@ -184,6 +186,8 @@ void pt_packs(World *world);
 void pt_free_tree(Tree *tree);
 bool pt_build(Tree *tree,const Box *boxes,uint32_t count);
 bool pt_mesh(Mesh *mesh,const float *v,const uint32_t *indices);
+bool pt_plain_trees(void);       // meshes get one leaf, because the hardware holds the real tree
+bool pt_full_trees(Bank *bank);  // ends that and builds what is missing
 void pt_set_coverage_key(uint32_t key);
 Hit pt_hit(const World *w, Ray r,float time,uint32_t mask,float start,float end);
 const char *pt_chart(const float *c,uint64_t nc,float *out,uint64_t n);

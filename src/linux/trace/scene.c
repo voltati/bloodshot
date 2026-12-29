@@ -114,6 +114,12 @@ oom:
 #define DynMultiMagic 0x424D4431u
 static uint32_t dyn_word(const float *p,uint64_t i) { uint32_t u; memcpy(&u,p+i,4); return u; }
 static uint8_t *dyn_posed; static uint32_t dyn_count;
+// One moving mesh of the frame and the tree built for its new pose.
+typedef struct { Mesh mesh; const float *vertices; const uint32_t *indices; uint32_t id; bool rest,ok; } Moved;
+static void moved_tree(void *ptr,unsigned j) {
+  Moved *m=(Moved *)ptr+j;
+  m->ok=pt_mesh(&m->mesh,m->vertices,m->indices);
+}
 static const char *geometry_multi(Bank *b,Input in,const Patch *pose) {
   const float *d=pose->data; const uint32_t *s=in.s;
   if (!d || pose->n<4 || dyn_word(d,0)!=DynMultiMagic) return "invalid Scene3D dynamic mesh packet";
@@ -135,25 +141,40 @@ static const char *geometry_multi(Bank *b,Input in,const Patch *pose) {
   uint8_t *was=malloc(meshes); if (!was) return "Scene3D dynamic mesh allocation failed";
   memcpy(was,dyn_posed,meshes); memset(dyn_posed,0,meshes);
   err=NULL;
+  uint32_t moved=0;
+  Moved *all=calloc(2ull*meshes,sizeof *all);
+  if (!all) { free(was); return "Scene3D dynamic mesh allocation failed"; }
   for (uint32_t r=0;r<nrec && !err;r++) {
     if (pose->n-at<4) { err="truncated Scene3D dynamic mesh record"; break; }
     uint32_t mid=dyn_word(d,at), vc=dyn_word(d,at+1); at+=4;
     if (mid>=meshes || (s[4*mid+1]&(GroomBit|MotionBit)) || (s[4*mid+1]&CountMask)!=vc) { err="Scene3D dynamic mesh does not match bank layout"; break; }
     uint64_t words=8ull*bank_vertices(s[4*mid+1]);
+    if (dyn_posed[mid]) { err="repeated Scene3D dynamic mesh record"; break; }
     if (words>pose->n-at) { err="Scene3D dynamic mesh payload out of range"; break; }
+    // The same pose as in the last frame keeps its tree, its stamp and its place on the card.
+    if (b->meshes[mid].tree.used && !memcmp(b->vertices+8ull*s[4*mid],d+at,4*words)) {
+      dyn_posed[mid]=1; was[mid]=0; at+=words;
+      continue;
+    }
     if (!all_finite(d+at,words)) { err="non-finite Scene3D dynamic vertex"; break; }
-    Mesh m={.span=b->meshes[mid].span,.moving=true,.stamp=before+1};
-    if (!pt_mesh(&m,d+at,in.i)) { err="cannot rebuild Scene3D pose"; break; }
-    pt_free_tree(&b->meshes[mid].tree);
-    b->meshes[mid]=m;
-    memcpy(b->vertices+8ull*s[4*mid],d+at,4*words);
+    all[moved++]=(Moved){.mesh={.span=b->meshes[mid].span,.moving=true,.stamp=before+1},.vertices=d+at,.indices=in.i,.id=mid};
     dyn_posed[mid]=1; was[mid]=0; at+=words;
   }
-  for (uint32_t k=0;k<meshes && !err;k++) if (was[k]) {
-    Mesh m={.span=b->meshes[k].span,.moving=true,.stamp=before+1};
-    if (!pt_mesh(&m,b->vertices+8ull*s[4*k],in.i)) err="cannot restore Scene3D rest pose";
-    else { pt_free_tree(&b->meshes[k].tree); b->meshes[k]=m; }
+  for (uint32_t k=0;k<meshes && !err;k++) if (was[k])
+    all[moved++]=(Moved){.mesh={.span=b->meshes[k].span,.moving=true,.stamp=before+1},.vertices=b->vertices+8ull*s[4*k],.indices=in.i,.id=k,.rest=true};
+  for (uint32_t r=0;r<moved;r++) moved_tree(all,r);
+  for (uint32_t r=0;r<moved;r++) {
+    Moved *m=all+r;
+    if (!m->ok) {
+      if (!err) err=m->rest ? "cannot restore Scene3D rest pose" : "cannot rebuild Scene3D pose";
+      dyn_posed[m->id]=1; // the bank keeps the old tree, so put this mesh back next time
+      continue;
+    }
+    pt_free_tree(&b->meshes[m->id].tree);
+    b->meshes[m->id]=m->mesh;
+    if (!m->rest) memcpy(b->vertices+8ull*s[4*m->id],m->vertices,32ull*bank_vertices(s[4*m->id+1]));
   }
+  free(all);
   free(was);
   b->version=before+1;
   if (err) b->prefix=b->version;

@@ -604,6 +604,9 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
     if (!active) pt_quench(s);
   }
   if (c[BS_CAM_HISTORY_COUNT] && backdrop) return "temporal exposures need the environment for background";
+  // These passes trace on the processor even when the card draws the picture.
+  if (pt_plain_trees() && (c[BS_CAM_HISTORY_COUNT] || c[BS_CAM_PHOTONS]>0 || c[BS_CAM_AIR_SIGMA_S]>0 || s->reveal.mode) &&
+      !pt_full_trees(&s->bank)) return "cannot build Scene3D trees";
   World world;
   const char *error=pt_world(&world,s,c);
   size_t n=(size_t)w*h;

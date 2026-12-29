@@ -125,6 +125,28 @@ bool pt_build(Tree *t,const Box *boxes,uint32_t n) {
   return true;
 }
 
+// The hardware builds its own hierarchies. With BLOODSHOT_RAY_QUERY=2 no other one is walked, so a
+// mesh gets a single leaf here. That leaf is a correct tree for any reader, only a slow one.
+// pt_full_trees() puts the real ones back when a draw needs them.
+static _Atomic int plain=-1;
+bool pt_plain_trees(void) {
+  int on=plain;
+  if (on<0) {
+    const char *v=getenv("BLOODSHOT_RAY_QUERY"),*full=getenv("BLOODSHOT_FULL_TREES");
+    plain=on=v && *v=='2' && !(full && *full=='1');
+  }
+  return on;
+}
+static bool leaf(Tree *t,const Box *boxes,uint32_t n) {
+  *t=(Tree){.nodes=malloc(sizeof(Node)),.order=malloc((size_t)n*4),.used=1,.plain=true};
+  if (!t->nodes || !t->order) { pt_free_tree(t); return false; }
+  Box box=empty_box();
+  for (unsigned j=0;j<n;j++) { box=merge(box,boxes[j]); t->order[j]=j; }
+  V pad=vmax(rgb(1.e-7f),vmax(vabs(box.min),vabs(box.max))*0x1p-20f);
+  V a=box.min-pad,b=box.max+pad;
+  t->nodes[0]=(Node){{a.x,a.y,a.z},0,{b.x,b.y,b.z},n};
+  return true;
+}
 bool pt_mesh(Mesh *mesh,const float *v,const uint32_t *indices) {
   const Span s=mesh->span;
   unsigned n=s.length/3;
@@ -144,9 +166,26 @@ bool pt_mesh(Mesh *mesh,const float *v,const uint32_t *indices) {
     }
     boxes[i]=b;
   }
-  bool ok=pt_build(&mesh->tree,boxes,n);
+  bool ok=n && pt_plain_trees() && !(s.count&MotionBit) ? leaf(&mesh->tree,boxes,n) : pt_build(&mesh->tree,boxes,n);
   free(boxes);
   return ok;
+}
+
+static void full_tree(void *ptr,unsigned j) {
+  Bank *b=ptr;
+  Mesh *m=b->meshes+j;
+  if (!m->tree.plain) return;
+  Mesh next=*m;
+  if (!pt_mesh(&next,b->vertices+8ull*m->span.start,b->indices)) return;
+  pt_free_tree(&m->tree);
+  *m=next;
+}
+bool pt_full_trees(Bank *b) {
+  plain=0;
+  bs_rows(b->ns/4,full_tree,b);
+  for (size_t j=0;j<b->ns/4;j++) if (b->meshes[j].tree.plain) return false;
+  b->prefix=++b->version;
+  return true;
 }
 
 // Transform a ray (not its endpoints) into each object's frame. Do not

@@ -101,6 +101,11 @@ fn normal(id:u32,delta:u32,t:f32)->vec3f {
 }
 fn traverse(r:Ray,t:f32,mask:u32,start:f32,end:f32)->Hit {
     var h=Hit(end,vec2f(0),none,none);
+    if(hasQuery) {
+        // The rest of this function then adds only what the hardware cannot hold.
+        h=hardware(r,mask,start,end);
+        if(!hasRope || cam.top==none || (mask==2u && h.id!=none)) {return h;}
+    }
     let inv=inverseDirection(r.d);
     var i=cam.top;
     while (i!=none) {

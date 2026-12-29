@@ -1,0 +1,26 @@
+Build wgpu-native v29.0.1.1 against the patched wgpu-core beside its checkout.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 3e218bb..4146fde 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1047,8 +1047,6 @@ dependencies = [
+ [[package]]
+ name = "wgpu-core"
+ version = "29.0.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "02da3ad1b568337f25513b317870960ef87073ea0945502e44b864b67a8c77b7"
+ dependencies = [
+  "arrayvec",
+  "bit-set",
+diff --git a/Cargo.toml b/Cargo.toml
+index dde9a8c..fa9117e 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -133,3 +133,6 @@ bitflags = "2"
+ 
+ [build-dependencies]
+ bindgen = "0.72"
++
++[patch.crates-io]
++wgpu-core = { path = "../wgpu-core" }
