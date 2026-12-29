@@ -5,6 +5,7 @@
 // across painted textures. Mixed pixels are reconstructed in exposed light,
 // never dividing partial coverage by one pigment.
 #include "transport.h"
+#include "oidn_linux.h"
 typedef struct {
   const Exposure *e;
   const V4 *from,*gfrom;
@@ -237,6 +238,7 @@ void pt_filter(const Exposure *e,V4 *tmp) {
   size_t n=(size_t)e->width*e->height;
   unsigned passes=(unsigned)e->world->c[BS_CAM_DENOISE_PASSES];
   bool split=e->has_glossy && e->glossy!=NULL;
+  if (!e->cropped && oidn_filter(e)) return;
   if (e->cropped) memset(tmp,0,(split ? 2u : 1u)*n*sizeof(V4));
   V4 *from=e->output,*to=tmp;
   V4 *gfrom=split ? e->glossy : NULL,*gto=split ? tmp+n : NULL;
