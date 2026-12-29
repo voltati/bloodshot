@@ -14,8 +14,6 @@ static const char *film_breaks(const World *w) {
   if (c[25]!=0.0f) return "cam.dome.xyz";
   if (c[26]!=0.0f) return "cam.dome.xyz";
   if (c[27]!=1.0f) return "cam.dome.w";
-  if (c[68]!=0.0f) return "cam.bank.x";
-  if (c[69]!=0.0f) return "cam.bank.y";
   if (c[70]!=0.0f) return "cam.bank.z";
   if (c[71]!=0.0f) return "cam.bank.w";
   if (c[14]!=1.0f) return "cam.quality.z";

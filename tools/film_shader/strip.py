@@ -24,7 +24,7 @@ def infn(fn,f):
     s=s[:i]+t+s[j:]
 if 'c' in stages:
     cam={'cam.sky.xyz':'vec3f(0)','cam.sky.w':'0.','cam.shutter.x':'0.','cam.shutter.z':'0.','cam.shutter.w':'0.','cam.closeEye.w':'1.',
-     'cam.dome.xyz':'vec3f(0)','cam.dome.w':'1.','cam.bank.x':'0.','cam.bank.y':'0.','cam.bank.z':'0.','cam.bank.w':'0.','cam.quality.z':'1.',
+     'cam.dome.xyz':'vec3f(0)','cam.dome.w':'1.','cam.bank.z':'0.','cam.bank.w':'0.','cam.quality.z':'1.',
      'cam.tuning.z':'0.','cam.tuning.w':'0.','cam.limits.z':'0.','cam.reuse.z':'0.','cam.history.y':'0.','cam.diFields':'0u','cam.cells':'0u',
      'cam.stellar':'0u','cam.panes':'1u' if has['Pane'] else '0u','cam.mists':'0u','cam.contactRange':'0.','cam.fogSunInscatter':'0.','cam.pilots':'0u'}
     i=s.index('fn sq(x:f32)')
