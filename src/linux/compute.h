@@ -28,7 +28,8 @@ typedef struct {
   Storage storage;
   size_t offset;
 } Binding;
-#define BS_STORAGE_LIMIT (1024ull << 20)
+// Vulkan through wgpu binds at most 2^31-1 bytes. Above this limit the tables become texture pages.
+#define BS_STORAGE_LIMIT ((2048ull << 20) - 256)
 #pragma GCC visibility push(hidden)
 Compute *bs_compute(void);
 WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry);
