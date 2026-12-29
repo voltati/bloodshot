@@ -275,6 +275,12 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
   pt_tile_budget(e->width,layout->rows,pt_adapter_is_integrated(g->adapter),&max_rows,&max_group);
   PtBatchPacer pacer;
   pt_pacer_init(&pacer,e->width,max_rows,count && count<max_group ? count : max_group,g->software);
+  const char *target=getenv("BLOODSHOT_TARGET_MS");
+  if (target && atof(target)>0 && !g->software) {
+    pacer.target_ms=atof(target);
+    pacer.rows=pacer.max_rows;
+    pacer.spp=pacer.max_spp<4u ? pacer.max_spp : 4u;
+  }
   // Reserve a full interior tile including both halos before writing the
   // probe lattice: a later reallocation would discard the first tile's bake.
   packet.rows=max_rows;

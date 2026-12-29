@@ -2,6 +2,7 @@
 // A leaf references a count plus either IDs or triples of absolute vertex
 // indices and the local triangle ID (the stable equal-t tie breaker).
 #include "packet.h"
+#include <stdlib.h>
 #include "../reservoir.h"
 #include "../probes.h"
 
@@ -138,6 +139,9 @@ const char *pt_layout(const Exposure *e,Layout *p) {
   // A wide strip can spend more space on halos than on the image. Find
   // an admissible number of rows before committing to a device exposure.
   p->rows=262144/e->width;
+  // Headless cards have no display watchdog: let them take taller strips.
+  const char *tall=getenv("BLOODSHOT_ROWS");
+  if (tall && atoi(tall)>0) p->rows=(unsigned)atoi(tall);
   if (!p->rows) p->rows=1;
   if (p->rows>e->height) p->rows=e->height;
   while (tile_bytes(e,p->rows)>BS_STORAGE_LIMIT) {
