@@ -32,6 +32,7 @@ typedef struct {
 #pragma GCC visibility push(hidden)
 Compute *bs_compute(void);
 WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry);
+WGPUComputePipeline bs_wgsl_film(Compute *gpu,const char *source,const char *entry);
 WGPUComputePipeline bs_wgsl(Compute *gpu,const char *source,const char *entry);
 void bs_release(Storage *buf);
 bool bs_reserve(Compute *gpu,Storage *buf,size_t size,WGPUBufferUsage usage);

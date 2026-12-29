@@ -158,6 +158,8 @@ static unsigned capability(const Exposure *e) {
   if (e->media) key|=MediaOn;
   return key;
 }
+#include "film_guard.h"
+#include "film_shader.h"
 // A bounded LRU of entry points. A generic spatial PSO may include grid
 // and DI code but must never issue or compile these passes on an empty grid.
 static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool bake) {
@@ -198,12 +200,22 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     pos+=mlen;
     memcpy(source+pos,header,hlen);
     memcpy(source+pos+hlen,kernels,sizeof kernels);
+    if (key&FilmOn) {
+      // Film pipelines have their own cache key, so a refusal never leaves the present shader under it.
+      char *film=film_text(source,key&~FilmOn);
+      free(source);
+      if (film && (p->path=bs_wgsl_film(g,film,"trace"))==NULL) fprintf(stderr,"film shader: %s\n",g->error);
+      free(film);
+      if (!p->path) { film_refuse(key); g->error[0]=0; *p=(Kernels){0}; return compile(g,sc,key&~FilmOn,seed,bake); }
+      goto tables_ready;
+    }
     bool ok=(p->path || (p->path=bs_wgsl(g,source,"trace"))!=NULL) &&
             (!seed || p->seed || (p->seed=bs_wgsl(g,source,"seed"))!=NULL) &&
             (!bake || p->bake || (p->bake=bs_wgsl(g,source,"bake"))!=NULL);
     free(source);
     if (!ok) return NULL;
   }
+tables_ready:
   if (!sc->tables.size) {
     size_t bytes;
     const void *lut=pt_energy(&bytes);
@@ -253,6 +265,7 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
   const float *c=e->world->c;
   unsigned passes=(unsigned)c[BS_CAM_PROBE_ITERS];
   SharedCache *sc=cache_get(g->device);
+  key=film_choose(key,e->world,passes>0 || (c[BS_CAM_DI_CANDIDATES] && (e->world->light_count || e->world->dome)));
   Kernels *psos=sc ? compile(g,sc,key,c[BS_CAM_DI_CANDIDATES] && (e->world->light_count || e->world->dome),passes>0) : NULL;
   if (!psos) return "cannot initialize wgpu tracer";
   Batch packet={.width=e->width,.height=e->height,.mode=e->control,.panes=e->world->panes};
@@ -277,11 +290,13 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
   pt_tile_budget(e->width,layout->rows,pt_adapter_is_integrated(g->adapter),&max_rows,&max_group);
   PtBatchPacer pacer;
   pt_pacer_init(&pacer,e->width,max_rows,count && count<max_group ? count : max_group,g->software);
-  const char *target=getenv("BLOODSHOT_TARGET_MS");
-  if (target && atof(target)>0 && !g->software) {
-    pacer.target_ms=atof(target);
-    pacer.rows=pacer.max_rows;
-    pacer.spp=pacer.max_spp<4u ? pacer.max_spp : 4u;
+  {
+    const char *ms=getenv("BLOODSHOT_TARGET_MS");
+    if (ms && atof(ms)>0 && !g->software) {
+      pacer.target_ms=atof(ms);
+      pacer.rows=pacer.max_rows;
+      pacer.spp=pacer.max_spp<4u ? pacer.max_spp : 4u;
+    }
   }
   // Reserve a full interior tile including both halos before writing the
   // probe lattice: a later reallocation would discard the first tile's bake.

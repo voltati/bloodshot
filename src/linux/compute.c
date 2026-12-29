@@ -169,8 +169,7 @@ Compute *bs_compute(void) {
   } else g->software=true;
   WGPUDeviceDescriptor dd=WGPU_DEVICE_DESCRIPTOR_INIT;
   WGPULimits big_limits=WGPU_LIMITS_INIT;
-  big_limits.maxStorageBufferBindingSize=BS_STORAGE_LIMIT;
-  big_limits.maxBufferSize=BS_STORAGE_LIMIT;
+  big_limits.maxStorageBufferBindingSize=BS_STORAGE_LIMIT; big_limits.maxBufferSize=BS_STORAGE_LIMIT;
   dd.requiredLimits=&big_limits;
   dd.deviceLostCallbackInfo.mode=WGPUCallbackMode_AllowSpontaneous;
   dd.deviceLostCallbackInfo.callback=device_lost;
@@ -223,10 +222,12 @@ bool bs_pop(Compute *gpu) {
   bool uncap=take_uncaptured(gpu);
   return ok && !lost && !uncap;
 }
-WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry) {
+// The film-only shader skips the index checks wgpu writes into shaders. The driver's own buffer checks stay on.
+extern WGPUShaderModule wgpuDeviceCreateShaderModuleTrusted(WGPUDevice,WGPUShaderModuleDescriptor const *,WGPUShaderRuntimeChecks);
+static WGPUComputePipeline pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry,bool trusted) {
   if (!gpu || !gpu->device || is_lost(gpu)) return NULL;
   bs_push(gpu);
-  WGPUShaderModule m=wgpuDeviceCreateShaderModule(gpu->device,md);
+  WGPUShaderModule m=trusted ? wgpuDeviceCreateShaderModuleTrusted(gpu->device,md,(WGPUShaderRuntimeChecks)0) : wgpuDeviceCreateShaderModule(gpu->device,md);
   if (!bs_pop(gpu) || !m) { if (m) wgpuShaderModuleRelease(m); return NULL; }
   WGPUComputePipelineDescriptor pd=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
   pd.compute.module=m;
@@ -236,6 +237,14 @@ WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *m
   wgpuShaderModuleRelease(m);
   if (!bs_pop(gpu)) { if (pipe) wgpuComputePipelineRelease(pipe); return NULL; }
   return pipe;
+}
+WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry) { return pipeline(gpu,md,entry,false); }
+WGPUComputePipeline bs_wgsl_film(Compute *gpu,const char *source,const char *entry) {
+  WGPUShaderSourceWGSL wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
+  wgsl.code=(WGPUStringView){source,strlen(source)};
+  WGPUShaderModuleDescriptor md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+  md.nextInChain=&wgsl.chain;
+  return pipeline(gpu,&md,entry,true);
 }
 WGPUComputePipeline bs_wgsl(Compute *gpu,const char *source,const char *entry) {
   WGPUShaderSourceWGSL wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
