@@ -10,6 +10,7 @@ fn nodeAt(i:u32)->Node {
     let b=textureLoad(nodes,address(2u*i+1u),0);
     return Node(bitcast<vec3f>(a.xyz),a.w,bitcast<vec3f>(b.xyz),b.w);
 }
+fn rowAt(i:u32)->vec4f {return bitcast<vec4f>(textureLoad(data,address(i>>2u),0));}
 fn indexAt(i:u32)->u32 {return textureLoad(data,address(i>>2u),0)[i&3u];}
 fn vertexAt(i:u32)->Vertex {
     return Vertex(bitcast<vec4f>(textureLoad(vertices,address(2u*i),0)),

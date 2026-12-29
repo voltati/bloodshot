@@ -133,7 +133,21 @@ fn traverse(r:Ray,t:f32,mask:u32,start:f32,end:f32)->Hit {
                 k=b.escape;
                 let count=indexAt(b.list);
                 for(var u=0u;u<count;u++) {
-                    let ix=b.list+4u*u+1u;
+                    let ix=b.list+4u*u+select(1u,4u,triangleRows);
+                    if(triangleRows && delta==0u) { // rowAt: height first, then the two edge coordinates
+                        let row=b.list+4u+4u*count+12u*u;
+                        let hz=rowAt(row+8u);
+                        let far=-(dot(hz.xyz,o)+hz.w)/dot(hz.xyz,d);
+                        if(!(far>start && far<=h.t)) {continue;}
+                        let hu=rowAt(row);let hv=rowAt(row+4u);
+                        let bu=dot(hu.xyz,o)+hu.w+far*dot(hu.xyz,d);
+                        let bv=dot(hv.xyz,o)+hv.w+far*dot(hv.xyz,d);
+                        if(!(bu>=0. && bv>=0. && bu+bv<=1.)) {continue;}
+                        if(far==h.t && (id>h.id || (id==h.id && indexAt(ix+3u)>=indexAt(h.index+3u)))) {continue;}
+                        h=Hit(far,vec2f(bu,bv),id,ix);
+                        if(mask==2u) {return h;}
+                        continue;
+                    }
                     let va=position(indexAt(ix),delta,t)-o;
                     let vb=position(indexAt(ix+1u),delta,t)-o;
                     let vc=position(indexAt(ix+2u),delta,t)-o;

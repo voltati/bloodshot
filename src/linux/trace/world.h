@@ -61,6 +61,8 @@ typedef struct {
   Tree tree;
   float *posed;
   bool flat;
+  bool moving;    // has been posed: its device slot fits any tree of its triangles
+  uint64_t stamp; // bank version of its last change
 } Mesh;
 typedef struct {
   float *vertices;

@@ -23,9 +23,11 @@ typedef struct TraceBuffers {
   uint64_t bank_version,maps_version;
   int sky;
   uint32_t *roots;
-  size_t node_count,index_count,pose_word;
+  struct Slot { size_t node,word,nodes,words; } *slots;
+  size_t node_count,index_count;
 } TraceBuffers;
 
+bool pt_triangle_rows(void);
 // Exact counts include the cached prefix and each posed mesh instance.
 // Keep the sizes on the host; no bounds decision depends on the driver.
 typedef struct {

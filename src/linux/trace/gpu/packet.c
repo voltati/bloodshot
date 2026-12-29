@@ -1,12 +1,37 @@
+#include <stdlib.h>
 // Depth-first nodes with escape links: a miss skips the entire subtree.
 // A leaf references a count plus either IDs or triples of absolute vertex
 // indices and the local triangle ID (the stable equal-t tie breaker).
 #include "packet.h"
-#include <stdlib.h>
 #include "../reservoir.h"
 #include "../probes.h"
 
+bool pt_triangle_rows(void) {
+  static _Atomic int state=-1;
+  int on=state;
+  if (on<0) { const char *v=getenv("BLOODSHOT_TRIANGLE_ROWS"); state=on=v && *v=='1'; }
+  return on;
+}
+// The affine map that takes a triangle to the unit triangle: rows u, v and
+// height, worked out in double. A flat triangle keeps zero rows and is never hit.
+static void unit_rows(const float *a,const float *b,const float *c,uint32_t *out) {
+  double e[3],f[3],n[3],r[3][3];
+  for (int k=0;k<3;k++) { e[k]=(double)b[k]-a[k]; f[k]=(double)c[k]-a[k]; }
+  for (int k=0;k<3;k++) { int i=(k+1)%3,j=(k+2)%3; n[k]=e[i]*f[j]-e[j]*f[i]; }
+  double nn=n[0]*n[0]+n[1]*n[1]+n[2]*n[2];
+  memset(out,0,48);
+  if (!(nn>0)) return;
+  for (int k=0;k<3;k++) {
+    int i=(k+1)%3,j=(k+2)%3;
+    r[0][k]=(f[i]*n[j]-f[j]*n[i])/nn; r[1][k]=(n[i]*e[j]-n[j]*e[i])/nn; r[2][k]=n[k]/nn;
+  }
+  for (int q=0;q<3;q++) {
+    float row[4]={(float)r[q][0],(float)r[q][1],(float)r[q][2],(float)-(r[q][0]*a[0]+r[q][1]*a[1]+r[q][2]*a[2])};
+    memcpy(out+4*q,row,16);
+  }
+}
 typedef struct {
+  const float *poses;
   Node *nodes;
   uint32_t *words;
   size_t base,offset,nn,nw;
@@ -18,6 +43,8 @@ static void emit(Stream *s,const Tree *tree,unsigned i,const Bank *bank,const Sp
   if (n.count) {
     dst->start=s->offset+s->nw;
     s->words[s->nw++]=n.count;
+    bool rows=span && pt_triangle_rows();
+    if (rows) s->nw+=3;
     for (size_t k=n.start;k<n.start+n.count;k++) {
       unsigned id=tree->order[k];
       if (span) {
@@ -26,6 +53,12 @@ static void emit(Stream *s,const Tree *tree,unsigned i,const Bank *bank,const Sp
           s->words[s->nw++]=span->start+ix[j];
       }
       s->words[s->nw++]=id;
+    }
+    if (rows) for (size_t k=n.start;k<n.start+n.count;k++) {
+      const uint32_t *ix=bank->indices+span->index+3*tree->order[k];
+      const float *v=s->poses ? s->poses : bank->vertices+8ull*span->start;
+      unit_rows(v+8ull*ix[0],v+8ull*ix[1],v+8ull*ix[2],s->words+s->nw);
+      s->nw+=12;
     }
   } else {
     dst->start=UINT32_MAX;
@@ -51,11 +84,21 @@ static void append(Stream *s,const Tree *tree,const Bank *bank,const Span *span)
     if (s->nodes[j].count==s->base+s->nn) s->nodes[j].count=UINT32_MAX;
 }
 // Each binary SAH has (nodes + 1) / 2 leaves, each with one length word.
-static void size_mesh(Layout *p,const Mesh *m) {
-  p->nodes+=m->tree.used;
-  p->words+=(m->tree.used+1ull)/2+4ull*(m->span.length/3);
-}
 static size_t aligned(size_t n) { return (n+3)&~(size_t)3; }
+static bool roomy(const Bank *bank,size_t j) {
+  const Mesh *m=bank->meshes+j;
+  return m->moving || (j+1==bank->ns/4 && m->span.length/3<=512);
+}
+// A mesh that moves gets room for the largest tree of its triangles, so a
+// new pose never shifts its neighbours. The others are packed exactly.
+static void size_mesh(Layout *p,const Mesh *m,bool room) {
+  size_t n=m->span.length/3,used=room && m->tree.used ? 2*n-1 : m->tree.used;
+  if (room) p->words=aligned(p->words);
+  p->nodes+=used;
+  // With rows a leaf has four words, then four of indices and twelve of rows per triangle.
+  p->words+=pt_triangle_rows() ? 4*((used+1ull)/2)+16ull*n : (used+1ull)/2+4ull*n;
+  if (room) p->words=aligned(p->words);
+}
 static size_t tile_bytes(const Exposure *e,unsigned rows) {
   Batch t={.origin=lo(6,e->height-rows),.rows=rows};
   return pt_tile(e,&t);
@@ -100,18 +143,13 @@ const char *pt_layout(const Exposure *e,Layout *p) {
   if (e->width>65535*8) return "Scene3D width exceeds wgpu dispatch limit";
   if (w->count*sizeof(DrawPacket)>BS_STORAGE_LIMIT) return "Scene3D draws exceed a 128 MiB wgpu binding";
   *p=(Layout){.vertices=bank->packed_nv/8};
-  // Align the final BLAS as well as the end of the bank. If a pose
-  // replaces it, its first leaf never shares a texel with the prefix.
-  size_t last=bank->ns/4-1;
-  for (size_t j=0;j<last;j++)
-    size_mesh(p,bank->meshes+j);
-  p->words=aligned(p->words);
-  size_mesh(p,bank->meshes+last);
+  for (size_t j=0;j<bank->ns/4;j++)
+    size_mesh(p,bank->meshes+j,roomy(bank,j));
   p->words=aligned(p->words);
   for (unsigned j=0;j<w->count;j++) {
     const Mesh *m=w->objects[j].canopy;
     if (!m) continue;
-    size_mesh(p,m);
+    size_mesh(p,m,false);
     p->vertices+=2ull*(m->span.count&CountMask);
   }
   p->nodes+=w->tree.used;
@@ -139,9 +177,7 @@ const char *pt_layout(const Exposure *e,Layout *p) {
   // A wide strip can spend more space on halos than on the image. Find
   // an admissible number of rows before committing to a device exposure.
   p->rows=262144/e->width;
-  // Headless cards have no display watchdog: let them take taller strips.
-  const char *tall=getenv("BLOODSHOT_ROWS");
-  if (tall && atoi(tall)>0) p->rows=(unsigned)atoi(tall);
+  { const char *big=getenv("BLOODSHOT_ROWS"); if (big && atoi(big)>0) p->rows=(unsigned)atoi(big); }
   if (!p->rows) p->rows=1;
   if (p->rows>e->height) p->rows=e->height;
   while (tile_bytes(e,p->rows)>BS_STORAGE_LIMIT) {
@@ -150,8 +186,7 @@ const char *pt_layout(const Exposure *e,Layout *p) {
   }
   return NULL;
 }
-// A sampled mesh has at most 512 triangles. Leave enough room for
-// its SAH to split differently on every tap, not another static bank.
+// Spare room, up to what one binding may hold.
 static size_t with_slack(size_t size,size_t extra,bool paged) {
   size_t limit=paged ? (size_t)PageWidth*MaxPages*16 : BS_STORAGE_LIMIT;
   return size<=limit-extra ? size+extra : limit;
@@ -161,58 +196,79 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
   const Bank *bank=w->bank;
   size_t meshes=bank->ns/4;
   size_t nodes=p->nodes*sizeof(Node),words=p->words*4,vertices=p->vertices*32;
-  // Three residency states: exact bank, identical prefix (including
-  // indices and mesh ranges) with new pose, or full replacement. The
-  // prefix stamp is the version at its last change. The device may have
-  // missed host versions due to validation failures or CPU exposures.
+  // The bank is resident except for meshes stamped after the device's version.
+  // Replace all of it when the device missed a change of the bank itself, or
+  // when a changed mesh has no room in its slot.
   bool replace=b->bank_version<bank->prefix || p->paged!=(b->nodes.view!=NULL) ||
                nodes>b->nodes.capacity || words>b->indices.capacity || vertices>b->vertices.capacity;
-  size_t first=replace ? 0 : b->bank_version==bank->version ? meshes : meshes-1;
+  for (size_t j=0;j<meshes && !replace;j++) {
+    const Mesh *mesh=bank->meshes+j;
+    if (mesh->stamp<=b->bank_version || !mesh->tree.used) continue;
+    Layout size={0};
+    size_mesh(&size,mesh,roomy(bank,j));
+    replace=size.nodes>b->slots[j].nodes || size.words>b->slots[j].words;
+  }
   Stream s={.eye=load3(w->c)};
+  uint64_t resident=b->bank_version;
+  b->bank_version=0;
   if (replace) {
-    b->bank_version=0;
     uint32_t *roots=realloc(b->roots,meshes*4);
-    if (!roots) return "cannot allocate mesh roots";
-    b->roots=roots;
-    const Mesh *last=bank->meshes+meshes-1;
-    size_t n=last->span.length/3;
-    if (n && n<=512 && meshes>1) {
-      size_t extra=2*n-1-last->tree.used;
-      nodes=with_slack(nodes,extra*sizeof(Node),p->paged);
-      words=with_slack(words,aligned(extra/2)*4,p->paged);
-    }
+    if (roots) b->roots=roots;
+    struct Slot *slots=realloc(b->slots,meshes*sizeof *slots);
+    if (slots) b->slots=slots;
+    if (!roots || !slots) return "cannot allocate mesh roots";
+    // The scene tree grows and shrinks with the draw list. Spare room keeps that from replacing the bank.
+    nodes=with_slack(nodes,(size_t)p->nodes/16*sizeof(Node),p->paged);
+    words=with_slack(words,aligned(p->words/16)*4,p->paged);
     if (!pt_reserve(g,&b->nodes,p->paged,nodes) || !pt_reserve(g,&b->indices,p->paged,words) ||
         !pt_reserve(g,&b->vertices,p->paged,vertices)) return "cannot reserve Scene3D geometry";
-  } else if (first==meshes) {
-    s.base=b->node_count;
-    s.offset=b->index_count;
-  } else {
-    s.base=b->roots[first];
-    s.offset=b->pose_word;
+    Layout at={0};
+    for (size_t j=0;j<meshes;j++) {
+      Layout end=at;
+      bool room=roomy(bank,j);
+      size_mesh(&end,bank->meshes+j,room);
+      size_t word=room ? aligned(at.words) : at.words;
+      b->slots[j]=(struct Slot){at.nodes,word,end.nodes-at.nodes,end.words-word};
+      b->roots[j]=at.nodes;
+      at=end;
+    }
+    b->node_count=at.nodes;
+    b->index_count=aligned(at.words);
+    pt_write(g,&b->vertices,0,bank->vertices,bank->packed_nv*4ull);
   }
-  s.nodes=malloc((p->nodes-s.base)*sizeof(Node));
-  s.words=calloc(p->words-s.offset,4);
+  size_t most_nodes=replace ? b->node_count : 0,most_words=replace ? b->index_count : 0;
+  if (!replace) for (size_t j=0;j<meshes;j++) if (bank->meshes[j].stamp>resident) {
+    if (b->slots[j].nodes>most_nodes) most_nodes=b->slots[j].nodes;
+    if (b->slots[j].words>most_words) most_words=b->slots[j].words;
+  }
+  if (p->nodes-b->node_count>most_nodes) most_nodes=p->nodes-b->node_count;
+  if (p->words-b->index_count>most_words) most_words=p->words-b->index_count;
+  s.nodes=calloc(most_nodes,sizeof(Node));
+  s.words=calloc(aligned(most_words),4);
   if (!s.nodes || !s.words) {
     free(s.nodes);
     free(s.words);
     return "cannot pack Scene3D hierarchy";
   }
-  if (first<meshes) {
-    size_t cut=replace ? 0 : 8ull*bank->meshes[first].span.start;
-    pt_write(g,&b->vertices,cut*4,bank->vertices+cut,(bank->packed_nv-cut)*4);
-    for (size_t j=first;j<meshes;j++) {
-      const Mesh *mesh=bank->meshes+j;
-      if (j+1==meshes) {
-        s.nw=aligned(s.nw);
-        b->pose_word=s.offset+s.nw;
-      }
-      b->roots[j]=s.base+s.nn;
-      if (mesh->tree.used) append(&s,&mesh->tree,bank,&mesh->span);
-    }
-    b->node_count=s.base+s.nn;
-    s.nw=aligned(s.nw);
-    b->index_count=s.offset+s.nw;
+  for (size_t j=0;j<meshes;j++) {
+    const Mesh *mesh=bank->meshes+j;
+    if (!mesh->tree.used || (!replace && mesh->stamp<=resident)) continue;
+    const struct Slot *slot=b->slots+j;
+    if (replace) { s.nn=slot->node; s.nw=slot->word; }
+    else { s.base=slot->node; s.offset=slot->word; s.nn=s.nw=0; }
+    append(&s,&mesh->tree,bank,&mesh->span);
+    if (replace) continue;
+    while (s.nw&3) s.words[s.nw++]=0;
+    pt_write(g,&b->nodes,s.base*sizeof(Node),s.nodes,s.nn*sizeof(Node));
+    pt_write(g,&b->indices,s.offset*4,s.words,s.nw*4);
+    pt_write(g,&b->vertices,mesh->span.start*32ull,bank->vertices+8ull*mesh->span.start,
+             bank_vertices(mesh->span.count)*32ull);
   }
+  if (replace) {
+    pt_write(g,&b->nodes,0,s.nodes,b->node_count*sizeof(Node));
+    pt_write(g,&b->indices,0,s.words,b->index_count*4);
+  }
+  s.base=b->node_count; s.offset=b->index_count; s.nn=s.nw=0;
   size_t next=bank->packed_nv/8;
   for (unsigned j=0;j<w->count;j++) {
     const Object *o=w->objects+j;
@@ -224,7 +280,9 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
     Span span=mesh->span;
     size_t count=2ull*(span.count&CountMask);
     span.start=next;
+    s.poses=mesh->posed;
     append(&s,&mesh->tree,bank,&span);
+    s.poses=NULL;
     pt_write(g,&b->vertices,next*32,mesh->posed,count*32);
     next+=count;
   }
@@ -232,7 +290,8 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
   append(&s,&w->tree,bank,NULL);
   pt_write(g,&b->nodes,s.base*sizeof(Node),s.nodes,s.nn*sizeof(Node));
   free(s.nodes);
-  pt_write(g,&b->indices,s.offset*4,s.words,aligned(s.nw)*4);
+  while (s.nw&3) s.words[s.nw++]=0;
+  pt_write(g,&b->indices,s.offset*4,s.words,s.nw*4);
   free(s.words);
   b->bank_version=bank->version;
   return NULL;

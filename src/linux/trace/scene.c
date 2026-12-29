@@ -58,7 +58,7 @@ static const char *geometry(Bank *b,Input in,const Patch *pose) {
   if (same && disjoint && !(s[ns-3]&GroomBit)) {
     if ((s[ns-3]&PaintBit) && !paint_valid(tail+8*pose_vertices(s[ns-3]),s[ns-3]&CountMask))
       return "Scene3D paint outside [0,1]";
-    Mesh m={.span=b->meshes[last].span};
+    Mesh m={.span=b->meshes[last].span,.moving=true,.stamp=b->version+1};
     if (!pt_mesh(&m,tail,in.i)) return "cannot rebuild Scene3D pose";
     pt_free_tree(&b->meshes[last].tree);
     b->meshes[last]=m;
@@ -107,6 +107,57 @@ static const char *geometry(Bank *b,Input in,const Patch *pose) {
   return NULL;
 oom:
   clear(&next); return "Scene3D mesh allocation failed";
+}
+
+
+#define DynMultiTag 0xFFFFFFFEu
+#define DynMultiMagic 0x424D4431u
+static uint32_t dyn_word(const float *p,uint64_t i) { uint32_t u; memcpy(&u,p+i,4); return u; }
+static uint8_t *dyn_posed; static uint32_t dyn_count;
+static const char *geometry_multi(Bank *b,Input in,const Patch *pose) {
+  const float *d=pose->data; const uint32_t *s=in.s;
+  if (!d || pose->n<4 || dyn_word(d,0)!=DynMultiMagic) return "invalid Scene3D dynamic mesh packet";
+  uint32_t nrec=dyn_word(d,1), meshes=in.ns/4;
+  bool sized=b->nv==in.nv && b->ns==in.ns && dyn_count==meshes;
+  // Put rest vertices back first, so the static comparison sees the bank it knows.
+  if (sized) for (uint32_t k=0;k<meshes;k++) if (dyn_posed[k])
+    memcpy(b->vertices+8ull*s[4*k],in.v+8ull*s[4*k],32ull*bank_vertices(s[4*k+1]));
+  uint64_t before=b->version;
+  const char *err=geometry(b,in,NULL);
+  if (err) return err;
+  bool fresh=!sized || b->version!=before;
+  before=b->version;
+  if (fresh) {
+    free(dyn_posed); dyn_posed=calloc(meshes,1); dyn_count=meshes;
+    if (!dyn_posed) return "Scene3D dynamic mesh allocation failed";
+  }
+  uint64_t at=4;
+  uint8_t *was=malloc(meshes); if (!was) return "Scene3D dynamic mesh allocation failed";
+  memcpy(was,dyn_posed,meshes); memset(dyn_posed,0,meshes);
+  err=NULL;
+  for (uint32_t r=0;r<nrec && !err;r++) {
+    if (pose->n-at<4) { err="truncated Scene3D dynamic mesh record"; break; }
+    uint32_t mid=dyn_word(d,at), vc=dyn_word(d,at+1); at+=4;
+    if (mid>=meshes || (s[4*mid+1]&(GroomBit|MotionBit)) || (s[4*mid+1]&CountMask)!=vc) { err="Scene3D dynamic mesh does not match bank layout"; break; }
+    uint64_t words=8ull*bank_vertices(s[4*mid+1]);
+    if (words>pose->n-at) { err="Scene3D dynamic mesh payload out of range"; break; }
+    if (!all_finite(d+at,words)) { err="non-finite Scene3D dynamic vertex"; break; }
+    Mesh m={.span=b->meshes[mid].span,.moving=true,.stamp=before+1};
+    if (!pt_mesh(&m,d+at,in.i)) { err="cannot rebuild Scene3D pose"; break; }
+    pt_free_tree(&b->meshes[mid].tree);
+    b->meshes[mid]=m;
+    memcpy(b->vertices+8ull*s[4*mid],d+at,4*words);
+    dyn_posed[mid]=1; was[mid]=0; at+=words;
+  }
+  for (uint32_t k=0;k<meshes && !err;k++) if (was[k]) {
+    Mesh m={.span=b->meshes[k].span,.moving=true,.stamp=before+1};
+    if (!pt_mesh(&m,b->vertices+8ull*s[4*k],in.i)) err="cannot restore Scene3D rest pose";
+    else { pt_free_tree(&b->meshes[k].tree); b->meshes[k]=m; }
+  }
+  free(was);
+  b->version=before+1;
+  if (err) b->prefix=b->version;
+  return err;
 }
 
 static bool lens_valid(const float *c) {
@@ -160,9 +211,9 @@ const char *pt_prepare(Scene *s,Input in,const Patch *pose,unsigned control) {
   unsigned stride=in.np/records;
   if (in.np%records || stride<CameraWords+DrawWords || (stride-CameraWords)%DrawWords)
     return "inconsistent Scene3D exposure sizes";
-  if (pose && (p[BS_CAM_HISTORY_COUNT] || p[BS_CAM_CLOSE_TAN_HALF_FOV] || p[BS_CAM_HISTORY_EXTRA]))
+  if (pose && (p[BS_CAM_HISTORY_COUNT] || (pose->mesh!=DynMultiTag && p[BS_CAM_CLOSE_TAN_HALF_FOV]) || p[BS_CAM_HISTORY_EXTRA]))
     return "sampled mesh needs a single spatial pose";
-  const char *err=geometry(&s->bank,in,pose);
+  const char *err=pose && pose->mesh==DynMultiTag ? geometry_multi(&s->bank,in,pose) : geometry(&s->bank,in,pose);
   if (err) return err;
   if (in.nm>UINT32_MAX || (in.nm && !in.maps)) return "invalid Scene3D image bank";
   if ((err=pt_maps(&s->maps,in.maps,in.nm))) return err;

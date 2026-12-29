@@ -181,7 +181,7 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     const char *media_hdr=key&MediaOn ? "const hasMedia=true;\n" : "const hasMedia=false;\n";
     const char *header=key&Paged ? pages : tables;
     size_t tlen=strlen(thermal),mlen=strlen(media_hdr),hlen=strlen(header);
-    char *source=malloc(512+tlen+mlen+hlen+sizeof kernels);
+    char *source=malloc(640+tlen+mlen+hlen+sizeof kernels);
     if (!source) return NULL;
     int n=0;
     for (unsigned i=0;i<sizeof flags/sizeof flags[0];i++) {
@@ -189,7 +189,9 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
       if (written<0 || n+written>=512) { free(source); return NULL; }
       n+=written;
     }
-    size_t pos=(size_t)n;
+    int rows=snprintf(source+n,640-n,"const triangleRows=%s;\n",pt_triangle_rows() ? "true" : "false");
+    if (rows<0 || n+rows>=640) { free(source); return NULL; }
+    size_t pos=(size_t)n+(size_t)rows;
     memcpy(source+pos,thermal,tlen);
     pos+=tlen;
     memcpy(source+pos,media_hdr,mlen);
