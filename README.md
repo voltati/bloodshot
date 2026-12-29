@@ -1,3 +1,6 @@
+> This is the `titanic` branch of a fork. It holds the engine changes behind the film at
+> <https://titanic.openvolt.dev>. See [docs/titanic.md](docs/titanic.md).
+
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/bloodshot-dark.svg">
