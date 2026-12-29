@@ -162,7 +162,8 @@ priv fn get3(b: Vec<u8>, i: u64) -> bloodshot.V3 { v(std.f32.from_bits(get32(b, 
 priv fn pale(c: bloodshot.V3, p: bloodshot.V3) -> bloodshot.V3 {
     let l = 0.30 * c.x + 0.55 * c.y + 0.15 * c.z; let g = v(l * 0.97, l * 1.0, l * 1.02).lerp(c, 0.34)
     let frost = fbm(p.mul(3.1), 3); let fleck = noise(p.mul(13.0))
-    g.mul((0.74 + 0.62 * ss(-0.35, 0.45, frost)) * (0.92 + 0.16 * fleck))
+    let o = g.mul((0.74 + 0.62 * ss(-0.35, 0.45, frost)) * (0.92 + 0.16 * fleck)); let m = mx(o.x, mx(o.y, o.z))
+    if m > 0.95 { o.mul(0.95 / m) } else { v(mx(o.x, 0.0), mx(o.y, 0.0), mx(o.z, 0.0)) }
 }
 /// The painted iceberg, read from the file when there is one.
 pub fn berg_ready(b: Berg, cell: f32) -> (bloodshot.Mesh3D, Vec<bloodshot.Paint3D>) needs { std.sys.Fs, std.tasks.Tasks } fails { bloodshot.Error } {
