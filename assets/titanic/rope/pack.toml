@@ -1,0 +1,3 @@
+tile_x_m = 0.2
+tile_y_m = 0.05
+normal_convention = "gl"

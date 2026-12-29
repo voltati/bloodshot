@@ -1,0 +1,294 @@
+/// The first funnel's fall, worked out as a rigid body in an upright plane turned from starboard toward the bows, and stepped from the moment the
+/// stays part. It lands on the officers' house, crushes it, is dented by the deck edge, tips over and dives.
+/// Feet and seconds here: S the way it falls, Y up in the ship's own frame, measured from the boat deck.
+namespace bloodshot.titanic
+
+priv const F_LONG: f32 = 81.0
+priv const F_SIN: f32 = 0.40674            // the plane is turned 24 degrees toward the bows
+priv const F_COS: f32 = 0.91355
+priv const F_R: f32 = 10.0                 // half its thickness in the plane
+priv const F_W: f32 = 11.84                // and across it
+priv const F_BACK: f32 = 0.0676            // its rake leans it back from the way it falls, radians
+priv const F_X: f32 = 249.0
+priv const F_LEAN: f32 = 0.1666
+priv const F_GO: f32 = 1.6                // the lean begins, seconds into the shot
+priv const HOUSE_TOP: f32 = 8.75
+priv const HOUSE_SIDE: f32 = 19.2
+priv const EDGE: f32 = 52.0               // deck edge, along the plane
+priv const F_DENT: f32 = 11.0              // how far along it the plating is pressed in
+priv const F_DT: f32 = 0.0005
+
+@derive(Copy)
+pub struct Fall {
+    ang: f32                              // from upright, radians
+    s: f32, y: f32                        // middle of the base
+    ahead: f32                            // slid forward
+    dent: f32, at: f32                    // depth of the dent from the deck edge, and its place along the funnel
+    low: [f32; 48], along: [f32; 48], slid: [f32; 48]   // lowest underside so far over each 2 ft from 40 ft port; which part of the funnel; how far forward
+    snap: [f32; 12]                       // when each stay parted
+    land: f32, wet: f32, wet_s: f32, wet_y: f32     // times of landing on the house and of reaching the sea, and where
+}
+priv struct Body { fx: f32, fy: f32, q: f32 }
+
+/// A stay's upper and lower ends on the standing funnel, in feet: fore and aft, up, starboard.
+priv fn stay_ends(k: u64) -> (bloodshot.V3, bloodshot.V3) {
+    let port = k < 6; let i = k % 6; let a = 0.35 + fi(i) * 0.488
+    let r = if port { -PI + a } else { PI - a }
+    (v(58.0 * F_LEAN + 12.25 * cos(r), 58.0, 9.5 * sin(r)), v(-36.0 + fi(i) * 14.4, 0.98, if port { -42.0 } else { 42.0 }))
+}
+/// A point of the funnel, feet, in the cross-section once it has moved.
+priv fn fallen(g: Fall, p: bloodshot.V3) -> bloodshot.V3 {
+    let c = cos(g.ang + F_BACK); let n = sin(g.ang + F_BACK); let q = to_plane(p)
+    from_plane(v(q.x - g.ahead, g.y + q.y * c - q.z * n, g.s + q.y * n + q.z * c))
+}
+/// Between the ship's axes about the funnel's foot (aft, up, starboard) and the plane's (across, up, the way it falls).
+priv fn to_plane(p: bloodshot.V3) -> bloodshot.V3 { v(p.x * F_COS + p.z * F_SIN, p.y, p.z * F_COS - p.x * F_SIN) }
+priv fn from_plane(p: bloodshot.V3) -> bloodshot.V3 { v(p.x * F_COS - p.z * F_SIN, p.y, p.x * F_SIN + p.z * F_COS) }
+/// Ship pose used by the fall: rows of world height in the section's axes.
+priv const UX: f32 = 0.18738
+priv const US: f32 = 0.13330
+priv const UY: f32 = 0.97320
+priv fn over_sea(across: f32, way: f32, up: f32) -> f32 { let p = from_plane(v(across, up, way)); height_at(F_X + p.x, p.z, up) }
+priv fn height_at(x: f32, s: f32, y: f32) -> f32 { (x - 480.0) * UX + US * s + UY * (y + 60.07) - 9.0 }
+
+pub fn fall_at(t: f32) -> Fall {
+    let g = Fall { ang: -F_BACK, s: 0.0, y: 0.0, ahead: 0.0, dent: 0.0, at: -1.0, low: [99.0f32; 48], along: [0.0f32; 48], slid: [0.0f32; 48], snap: [99.0f32; 12], land: 99.0, wet: 99.0, wet_s: 0.0, wet_y: 0.0 }
+    let grav: f32 = 32.2; let stiff: f32 = 600.0; let damp: f32 = 40.0; let mu: f32 = 0.10
+    let inertia = F_LONG * F_LONG / 12.0 * 1.15
+    let steps = (mx(t - F_GO, 0.0) / F_DT).to_u64()
+    let free = false; let house = HOUSE_TOP; let tear: f32 = 0.0; let ps: f32 = 0.0; let go: f32 = 99.0
+    let om: f32 = 0.0; let vs: f32 = 0.0; let vy: f32 = 0.0; let cs: f32 = 0.0; let cy: f32 = F_LONG * 0.5
+    let sway: f32 = 0.0
+    for n in 0..=steps {
+        let now = F_GO + fi(n) * F_DT; let a = now - F_GO
+        if !free {
+            // Turning on the starboard edge of its base as the plates there fold.
+            let turn = (1.5 * a * a + 1.3 * a * a * a) * PI / 180.0; g.ang = turn - F_BACK; om = (3.0 * a + 3.9 * a * a) * PI / 180.0
+            let dc = cos(g.ang); let ds = sin(g.ang)
+            g.s = F_R - F_R * cos(turn); g.y = F_R * sin(turn)
+            cs = g.s + ds * F_LONG * 0.5; cy = g.y + dc * F_LONG * 0.5
+            vs = om * cy; vy = -om * (cs - F_R)
+            if g.ang > 47.0 * PI / 180.0 { free = true; go = now }
+        } else {
+            let ds = sin(g.ang); let dc = cos(g.ang)               // along the funnel: (ds, dc); across, starboard side: (dc, -ds)
+            let fx = -(US * F_COS - UX * F_SIN) * grav; let fy = -UY * grav; let q: f32 = 0.0
+            g.s = cs - ds * F_LONG * 0.5; g.y = cy - dc * F_LONG * 0.5
+            // Corners of the ship against the plating.
+            for k in 0u64..3 {
+                let px = if k == 0 { HOUSE_SIDE } else if k == 1 { -HOUSE_SIDE } else { EDGE }; let py = if k == 2 { 0.0f32 } else { house }
+                let rx = px - g.s; let ry = py - g.y; let al = rx * ds + ry * dc; let ac = rx * dc - ry * ds
+                if al < 0.0 || al > F_LONG || ac < -F_R { continue }
+                if k == 2 && g.at < 0.0 && ac < F_R { g.at = al }
+                let lim = F_R - (if g.at >= 0.0 { let e = (al - g.at) / F_DENT; g.dent * expf(-e * e) } else { 0.0 })
+                let pen = lim - ac
+                if pen <= 0.0 || pen > 14.0 { continue }
+                if k < 2 && g.land > now { g.land = now }
+                let lx = px - cs; let ly = py - cy; let ux = vs + om * ly; let uy = vy - om * lx
+                let close = ux * dc - uy * ds; let slip = ux * ds + uy * dc
+                let f = mx(stiff * pen + damp * close, 0.0) * (if close > 0.0 { 1.0 } else { 0.1 })
+                let cap = (if k == 2 { 2.2f32 } else { 0.5f32 }) * grav
+                if f > cap {
+                    f = cap; let more = mx(pen - cap / stiff, 0.0) * 0.5
+                    if k == 2 { g.dent = mn(g.dent + more, 8.0) } else { house = mx(house - more / mx(ds, 0.3), 2.0) }
+                }
+                let fr = -mu * f * mx(-1.0, mn(1.0, slip)); let ax = -dc * f + ds * fr; let ay = ds * f + dc * fr
+                fx = fx + ax; fy = fy + ay; q = q + ly * ax - lx * ay
+            }
+            // The funnel's own corners against the deck and the side.
+            for k in 0u64..4 {
+                let al = if k < 2 { 0.0 } else { F_LONG }; let ac = if k % 2 == 0 { F_R } else { -F_R }
+                let px = g.s + al * ds + ac * dc; let py = g.y + al * dc - ac * ds
+                if px > EDGE || py > 0.0 { continue }
+                let lx = px - cs; let ly = py - cy; let ux = vs + om * ly; let uy = vy - om * lx
+                let ax: f32 = 0.0; let ay: f32 = 0.0
+                if -py < EDGE - px { ay = mn(mx(-stiff * py - damp * uy, 0.0) * (if uy < 0.0 { 1.0 } else { 0.1 }), 8.0 * grav); ax = -mu * ay * mx(-1.0, mn(1.0, ux)) }
+                else { ax = mn(mx(stiff * (EDGE - px) - damp * ux, 0.0) * (if ux < 0.0 { 1.0 } else { 0.1 }), 8.0 * grav); ay = -mu * ax * mx(-1.0, mn(1.0, uy)) }
+                fx = fx + ax; fy = fy + ay; q = q + ly * ax - lx * ay
+            }
+            // Base plates tearing.
+            if tear < 9.0 {
+                let px = g.s + F_R * dc; let py = g.y - F_R * ds; tear = mx(tear, sqrt((px - F_R) * (px - F_R) + py * py))
+                let lx = px - cs; let ly = py - cy; let ux = vs + om * ly; let uy = vy - om * lx; let sp = mx(sqrt(ux * ux + uy * uy), 1.0)
+                let ax = -0.3 * grav * ux / sp; let ay = -0.3 * grav * uy / sp
+                fx = fx + ax; fy = fy + ay; q = q + ly * ax - lx * ay
+            }
+            // The sea holds back whatever is in it, across the funnel far more than along it.
+            for k in 0u64..9 {
+                let al = F_LONG * (fi(k) + 0.5) / 9.0; let px = g.s + al * ds; let py = g.y + al * dc
+                let deep = c01((F_R - over_sea(F_LEAN * F_COS * al - g.ahead, px, py)) / (2.0 * F_R)) / 9.0
+                if deep <= 0.0 { continue }
+                let lx = px - cs; let ly = py - cy; let ux = vs + om * ly; let uy = vy - om * lx
+                let va = ux * ds + uy * dc; let vb = ux * dc - uy * ds
+                let pa = -0.05 * deep * va * absf(va); let pb = -deep * vb * (0.5 * absf(vb) + 10.0)
+                let ax = pa * ds + pb * dc; let ay = pa * dc - pb * ds
+                fx = fx + ax; fy = fy + ay; q = q + ly * ax - lx * ay
+            }
+            vs = vs + fx * F_DT; vy = vy + fy * F_DT; om = om + q / inertia * F_DT
+            cs = cs + vs * F_DT; cy = cy + vy * F_DT; g.ang = g.ang + om * F_DT
+            g.s = cs - sin(g.ang) * F_LONG * 0.5; g.y = cy - cos(g.ang) * F_LONG * 0.5
+            // The bows are down, so it also slides a little forward, until the sea takes it.
+            sway = if g.wet > now { sway + 4.0 * F_DT } else { sway * (1.0 - 1.6 * F_DT) }; g.ahead = g.ahead + sway * F_DT
+            if g.wet > now {
+                for k in 0u64..2 {
+                    let ac = if k == 0 { F_R } else { -F_R }; let px = g.s + F_LONG * sin(g.ang) + ac * cos(g.ang); let py = g.y + F_LONG * cos(g.ang) - ac * sin(g.ang)
+                    if g.wet > now && over_sea(F_LEAN * F_COS * F_LONG - g.ahead, px, py) < 0.0 { g.wet = now; g.wet_s = px; g.wet_y = py }
+                }
+            }
+        }
+        if n % 20 == 0 {
+            let ds = sin(g.ang); let dc = cos(g.ang)
+            if ds > 0.03 { for i in 0u64..48 {
+                let px = -39.0 + 2.0 * fi(i); let al = (px - g.s - F_R * dc) / ds
+                if al < 0.0 || al > F_LONG { continue }
+                let y = g.y + al * dc - F_R * ds
+                if y < g.low[i] { g.low[i] = y; g.along[i] = al; g.slid[i] = g.ahead }
+            } }
+            for i in 0u64..12 { if g.snap[i] > now {
+                let e = stay_ends(i); if fallen(g, e.0).sub(e.1).length() > 1.012 * e.0.sub(e.1).length() { g.snap[i] = now }
+            } }
+        }
+    }
+    g
+}
+// DRAWING
+/// A place in the cross-section, feet, on the ship's drawing in metres.
+priv fn on_ship(p: bloodshot.V3) -> bloodshot.V3 { v((F_X + p.x) * FT, (58.0 + sheer(F_X) + p.y) * FT, -p.z * FT) }
+priv fn fall_seat(g: Fall) -> bloodshot.Transform3D {
+    bloodshot.Transform3D { origin: on_ship(from_plane(v(-g.ahead, g.y, g.s))), ..bloodshot.Transform3D {}.rotated_about(v(F_COS, 0.0, -F_SIN), -g.ang - F_BACK) }
+}
+/// The funnel's plating pressed in where the deck edge caught it, and its foot torn. Feet: x, along, starboard.
+priv fn dented(g: Fall, p: bloodshot.V3) -> bloodshot.V3 {
+    let own = to_plane(v(p.x - F_LEAN * p.y, 0.0, p.z)); let x = own.x; let h = p.y; let b = own.z
+    if g.dent > 0.0 {
+        let e = (h - g.at + x * F_SIN / F_COS) / F_DENT; let d = g.dent * expf(-e * e)
+        let lim = F_R - d + 0.45 * mn(d, 1.0) * noise(v(x * 0.32, h * 0.45, 5.0)) + 0.16 * mn(d, 1.0) * noise(v(x * 0.9, h * 1.3, 9.0))
+        if b > lim { b = lim + 0.05 * (b - F_R) }
+        if b < 0.0 { b = b + 0.10 * d }
+        x = x * (1.0 + 0.030 * d)
+    }
+    let torn = ss(3.2, 0.0, h) * ss(0.03, 0.35, g.ang + F_BACK)
+    if torn > 0.0 {
+        let a = std.f32.atan2(b / F_R, x / F_W); let c = cos(a); let n = sin(a)
+        h = h + torn * 2.2 * noise(v(c * 4.0, n * 4.0, 3.0)); let r = 1.0 + torn * 0.11 * noise(v(c * 3.0, n * 3.0, 13.0)); x = x * r; b = b * r
+    }
+    let back = from_plane(v(x, 0.0, b)); v(back.x + F_LEAN * p.y, h, back.z)
+}
+/// What the funnel leaves of the house, davits and cowls under it. Feet: aft of the stem, over the deck, starboard.
+priv fn crushed(g: Fall, p: bloodshot.V3) -> bloodshot.V3 {
+    if g.ang + F_BACK < 0.02 || p.y < 0.03 { return p }
+    let own = to_plane(v(p.x - F_X, 0.0, p.z))
+    let top = if p.z < 19.0 { 8.9f32 } else { 10.5 }; let q = mx((own.z + 39.0) * 0.5, 0.0); let i = std.num.min<u64>(q.to_u64(), 46); let k = c01(q - fi(i))
+    let low: f32 = 99.0
+    if g.low[i] < 90.0 && g.low[i + 1] < 90.0 { low = mix(g.low[i], g.low[i + 1], k) } else if g.low[i + 1] < 90.0 { low = g.low[i + 1] + 6.0 * (1.0 - k) } else if g.low[i] < 90.0 { low = g.low[i] }
+    let hold = 1.0f32
+    if low < 90.0 {
+        let j = if g.low[i] < 90.0 { i } else { i + 1 }
+        let dx = own.x - (F_LEAN * F_COS * g.along[j] - g.slid[j]); let u = absf(dx) / F_W
+        let up = low + (if u < 1.0 { F_R * (1.0 - sqrt(1.0 - u * u)) } else { F_R + (u - 1.0) * 17.0 }) + 0.7 * noise(v(p.x * 0.30, p.z * 0.30, 3.0)) + 0.3 * noise(v(p.x * 0.85, p.z * 0.85, 8.0))
+        hold = mn(1.0, mx(up + sheer(F_X) - sheer(p.x), 0.45) / top)
+    }
+    // The roof falls in where the funnel stood.
+    let ex = (p.x - F_X) / 12.9; let es = p.z / 10.2; let e = ex * ex + es * es
+    if e < 1.2 { hold = mn(hold, 1.0 - 0.72 * ss(0.10, 0.70, g.ang + F_BACK) * ss(1.2, 0.8, e)) }
+    let c = 1.0 - hold; let lift = c01(p.y / 2.0) * c
+    let s = p.z + lift * (0.9 * sin(p.y * 1.9 + 2.5 * noise(v(p.x * 0.25, 1.0, p.z * 0.1))) + (if p.z > 19.0 { 0.55 } else { 0.16 }) * p.y)
+    v(p.x + lift * 0.8 * noise(v(p.x * 0.4, p.y * 0.7, p.z * 0.4)), p.y * hold, s)
+}
+priv fn to_deck(p: bloodshot.V3) -> bloodshot.V3 { let x = p.x / FT; v(x, p.y / FT - 58.0 - sheer(x), -p.z / FT) }
+priv fn from_deck(p: bloodshot.V3) -> bloodshot.V3 { v(p.x * FT, (p.y + 58.0 + sheer(p.x)) * FT, -p.z * FT) }
+priv fn to_pipe(p: bloodshot.V3) -> bloodshot.V3 { v(p.x / FT, p.y / FT, -p.z / FT) }
+priv fn from_pipe(p: bloodshot.V3) -> bloodshot.V3 { v(p.x * FT, p.y * FT, -p.z * FT) }
+
+/// `what` 0: the ship's fittings round the funnel. 1: the funnel. 2: its stays.
+pub struct FallSource { g: Fall, now: f32, what: u64, pos: Vec<bloodshot.V3>, nor: Vec<bloodshot.V3> }
+priv fn bent(z: FallSource, p: bloodshot.V3) -> bloodshot.V3 { if z.what == 0 { from_deck(crushed(z.g, to_deck(p))) } else { from_pipe(dented(z.g, to_pipe(p))) } }
+impl bloodshot.PatchSource for FallSource {
+    fn sample_vertex(source: FallSource, index: u64, t_ns: u64) -> bloodshot.PatchVertex {
+        let p = source.pos[index]; let n = source.nor[index]
+        if source.what == 2 {
+            let k = index / (source.pos.len() / 12); let e = stay_ends(k); let q = to_pipe(p); let way = e.1.sub(e.0); let long = way.length()
+            let f = if q.sub(e.0).dot(way) > 0.5 * long * long { 1.0f32 } else { 0.0 }
+            let off = q.sub(e.0.add(way.mul(f))); let a = fallen(source.g, e.0); let since = source.now - source.g.snap[k]
+            let foot = if since <= 0.0 { e.1 } else { let d = e.1.sub(a).unit().lerp(v(0.0, -1.0, 0.0), ss(0.0, 1.2, since) * 0.98).unit(); a.add(d.mul(long)) }
+            return bloodshot.PatchVertex { point: on_ship((if f > 0.5 { foot } else { a }).add(off)), normal: n }
+        }
+        // Take the normal from two short steps along the sheet.
+        let side = if absf(n.y) < 0.8 { v(0.0, 1.0, 0.0) } else { v(1.0, 0.0, 0.0) }; let a = n.cross(side).unit(); let b = n.cross(a).unit(); let e: f32 = 0.05
+        let da = bent(source, p.add(a.mul(e))).sub(bent(source, p.sub(a.mul(e)))); let db = bent(source, p.add(b.mul(e))).sub(bent(source, p.sub(b.mul(e)))); let m = da.cross(db)
+        bloodshot.PatchVertex { point: bent(source, p), normal: if m.length() > 1.0e-7 { m.unit() } else { n } }
+    }
+}
+priv fn fall_source(g: Fall, now: f32, what: u64, m: bloodshot.Mesh3D) -> FallSource { FallSource { g, now, what, pos: m.positions.clone(), nor: m.normals.clone() } }
+
+/// Take the triangles round the first funnel out of a ship mesh and cut them fine enough to crumple. What stays is left in `m`.
+priv fn take_zone(mut m: bloodshot.Mesh3D, wear: Vec<bloodshot.Paint3D>) -> (bloodshot.Mesh3D, Vec<bloodshot.Paint3D>) {
+    let out = bloodshot.Mesh3D {}; let paint: Vec<bloodshot.Paint3D> = []; let keep: Vec<u32> = []
+    let lo = v(210.0, 0.0, -10.5); let hi = v(276.0, 0.0, 50.0)
+    for i in 0..(m.indices.len() / 3) {
+        let id = [m.indices[i * 3], m.indices[i * 3 + 1], m.indices[i * 3 + 2]]
+        let a = to_deck(m.positions[id[0].to_u64()]); let b = to_deck(m.positions[id[1].to_u64()]); let c = to_deck(m.positions[id[2].to_u64()])
+        let x0 = mn(a.x, mn(b.x, c.x)); let x1 = mx(a.x, mx(b.x, c.x)); let s0 = mn(a.z, mn(b.z, c.z)); let s1 = mx(a.z, mx(b.z, c.z)); let y0 = mn(a.y, mn(b.y, c.y)); let y1 = mx(a.y, mx(b.y, c.y))
+        if x1 < lo.x || x0 > hi.x || s1 < lo.z || s0 > hi.z || y0 < -0.2 || y1 < 0.3 || x1 - x0 > 30.0 || y1 > 14.0 { for q in id { keep.push(q) }; continue }
+        // Each piece is held as weights of the three corners; halve the longest side until all are short.
+        let todo: Vec<[bloodshot.V3; 3]> = [[v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0)]]
+        while todo.len() > 0 {
+            let t = todo.pop() ?? [v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0)]
+            let q = [a.mul(t[0].x).add(b.mul(t[0].y)).add(c.mul(t[0].z)), a.mul(t[1].x).add(b.mul(t[1].y)).add(c.mul(t[1].z)), a.mul(t[2].x).add(b.mul(t[2].y)).add(c.mul(t[2].z))]
+            let l = [q[0].sub(q[1]).length(), q[1].sub(q[2]).length(), q[2].sub(q[0]).length()]
+            let j: u64 = if l[0] >= l[1] && l[0] >= l[2] { 0 } else if l[1] >= l[2] { 1 } else { 2 }
+            if l[j] > 1.3 {
+                let e = t[j]; let f = t[(j + 1) % 3]; let g = t[(j + 2) % 3]; let h = e.add(f).mul(0.5)
+                todo.push([e, h, g]); todo.push([h, f, g]); continue
+            }
+            let base = out.positions.len()
+            for w0 in t {
+                let i0 = id[0].to_u64(); let i1 = id[1].to_u64(); let i2 = id[2].to_u64()
+                let p = m.positions[i0].mul(w0.x).add(m.positions[i1].mul(w0.y)).add(m.positions[i2].mul(w0.z))
+                let n = m.normals[i0].mul(w0.x).add(m.normals[i1].mul(w0.y)).add(m.normals[i2].mul(w0.z)).unit()
+                let ua = m.uvs[i0]; let ub = m.uvs[i1]; let uc = m.uvs[i2]
+                out.vertex(p, n, ua.u * w0.x + ub.u * w0.y + uc.u * w0.z, ua.v * w0.x + ub.v * w0.y + uc.v * w0.z)
+                if wear.len() > 0 {
+                    let pa = wear[i0]; let pb = wear[i1]; let pc = wear[i2]
+                    paint.push(bloodshot.Paint3D { tint: pa.tint.mul(w0.x).add(pb.tint.mul(w0.y)).add(pc.tint.mul(w0.z)), source: p, roughness_delta: pa.roughness_delta * w0.x + pb.roughness_delta * w0.y + pc.roughness_delta * w0.z })
+                }
+            }
+            out.triangle(base, base + 1, base + 2)
+        }
+    }
+    m.indices = move keep
+    (move out, move paint)
+}
+
+/// Everything the fall needs besides the ship itself.
+pub struct FallKit {
+    kind: Vec<u64>, rest: Vec<bloodshot.MeshId>            // ship parts without the zone round the funnel; KINDS long, unset where nothing was taken
+    zone: Vec<bloodshot.DynamicMesh3D>, zone_mesh: Vec<bloodshot.Mesh3D>
+    buff: bloodshot.DynamicMesh3D, black: bloodshot.DynamicMesh3D, stays: bloodshot.DynamicMesh3D
+    buff_mesh: bloodshot.Mesh3D, black_mesh: bloodshot.Mesh3D, stay_mesh: bloodshot.Mesh3D
+}
+pub fn put_fall(q: Skins, o: Outside, mut s: bloodshot.Scene3D, xf: bloodshot.Transform3D, g: Fall, t: f32, lamp: f32) {
+    let k = o.fall
+    for i in 0..k.kind.len() {
+        // Its lamps go out as the house is crushed.
+        s.dynamic_instance(k.zone[i], fall_source(g, t, 0, k.zone_mesh[i]), 0, xf, paint(q, o, k.kind[i], lamp * (1.0 - ss(0.0, 0.12, t - g.land))))
+    }
+    let seat = xf.compose(fall_seat(g))
+    s.dynamic_instance(k.buff, fall_source(g, t, 1, k.buff_mesh), 0, seat, funnel_buff(q))
+    s.dynamic_instance(k.black, fall_source(g, t, 1, k.black_mesh), 0, seat, funnel_black(q))
+    s.dynamic_instance(k.stays, fall_source(g, t, 2, k.stay_mesh), 0, xf, mat(v(0.07, 0.07, 0.07), 0.6))
+    // Plating, glass and joinery thrown out from under it.
+    if t > g.land {
+        for i in 0u64..170 {
+            let s0 = 13.0 + 34.0 * rnd(i * 9 + 1); let a = t - g.land - 1.02 * (s0 - 13.0) / 34.0 - 0.10 * rnd(i * 9 + 2)
+            if a < 0.0 { continue }
+            let vy = 5.0 + 19.0 * rnd(i * 9 + 3) * rnd(i * 9 + 4); let vs = 3.0 + 20.0 * rnd(i * 9 + 5); let sx = if rnd(i * 9 + 6) < 0.5 { -1.0f32 } else { 1.0 }; let vx = sx * (5.0 + 15.0 * rnd(i * 9 + 7))
+            let rest = (vy + sqrt(vy * vy + 64.4 * 2.0)) / 32.2; let b = if s0 + vs * rest < EDGE { mn(a, rest) } else { a }
+            let at = from_plane(v(3.0 + sx * (6.0 + 6.0 * rnd(i * 9 + 8)) + vx * b, 2.1 + vy * b - 16.1 * b * b, s0 + vs * b)); let p = xf.point(from_deck(v(F_X + at.x, at.y, at.z)))
+            if p.y < -0.3 { continue }
+            let r = 0.07 + 0.50 * powf(rnd(i + 1700), 3.2); let turn = 1.0 + 7.0 * rnd(i + 1900)
+            s.instance(o.chunk, bloodshot.Transform3D.at(p).yaw(b * turn * 0.7 + fi(i)).pitch(b * turn).scaled(r, 0.02 + r * 0.08, r * 0.6), bloodshot.Material3D { albedo: if i % 3 == 0 { v(0.12, 0.075, 0.04) } else { v(0.52, 0.51, 0.48) }, roughness: 0.55 })
+        }
+    }
+}
+/// Where the rim met the sea, on the ship's drawing in metres.
+pub fn fall_wet(g: Fall) -> bloodshot.V3 { on_ship(from_plane(v(F_LEAN * F_COS * F_LONG - g.ahead, g.wet_y, g.wet_s))) }

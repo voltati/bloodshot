@@ -1,0 +1,315 @@
+/// The world outside: ship, boats, iceberg, rockets and sea, placed for one instant.
+namespace bloodshot.titanic
+
+pub struct Outside {
+    ship: Vec<bloodshot.MeshId>             // KINDS forward, then KINDS aft
+    buff: bloodshot.MeshId
+    black: bloodshot.MeshId
+    wires: bloodshot.MeshId
+    aerial: bloodshot.MeshId
+    boat: bloodshot.MeshId
+    boat_wood: bloodshot.MeshId
+    coat: bloodshot.MeshId
+    belt: bloodshot.MeshId
+    crowd: bloodshot.MeshId                 // people on the after decks
+    crowd_belt: bloodshot.MeshId
+    high: bloodshot.MeshId, high_belt: bloodshot.MeshId      // people on the after half of the boat deck
+    fore: bloodshot.MeshId, fore_belt: bloodshot.MeshId      // people on the forward half of the boat deck
+    oars: bloodshot.MeshId
+    oar: bloodshot.MeshId, rower: bloodshot.MeshId, rower_belt: bloodshot.MeshId
+    cling: bloodshot.MeshId, cling_belt: bloodshot.MeshId, poop: bloodshot.MeshId
+    berg: bloodshot.MeshId
+    solid: Berg                             // the same iceberg as a field
+    lumps: Vec<bloodshot.MeshId>            // pieces broken from it
+    chunk: bloodshot.MeshId
+    ball: bloodshot.MeshId
+    panel: bloodshot.MeshId
+    ring: bloodshot.MeshId                  // sea around the patch at its home position
+    calm: bloodshot.MeshId                  // unbroken sea
+    patch: bloodshot.DynamicMesh3D
+    spray: bloodshot.DynamicMesh3D
+    sky: bloodshot.Map3D
+    ripple: bloodshot.Map3D
+    plates: bloodshot.Map3D
+    planks: bloodshot.Map3D
+    ice: bloodshot.Map3D
+    chips: bloodshot.Map3D
+    rooms: bloodshot.Map3D
+    fall: FallKit                           // the first funnel and what it lands on
+}
+
+priv fn build_chunk() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D.icosphere(1.0, 1u32)
+    for i in 0..m.positions.len() {
+        let p = m.positions[i]
+        m.positions[i] = p.mul(0.78 + 0.42 * noise(p.mul(1.9).add(v(3.0, 1.0, 7.0))))
+    }
+    m.creased_normals(12.0)
+}
+priv fn build_oars() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for s in [1.0f32, -1.0] { for i in 0u64..3 {
+        let x = -2.2 + fi(i) * 1.7
+        rod(mut m, v(x, 1.25, s * 0.7), v(x + 0.5, 0.1, s * 4.4), 0.03, 0.03, 5)
+        m.push_box(v(x + 0.42, 0.0, s * 4.3 - 0.35), v(x + 0.56, 0.06, s * 4.3 + 0.35), 1.0)
+    } }
+    move m
+}
+
+/// Which texture pack each ship part wears.
+priv fn ship_skin(k: u64) -> u64 {
+    if k == K_BLACK { T_HULL } else if k == K_WHITE || k == K_WARM { T_STEEL } else if k == K_DECK { T_DECK } else if k == K_RED { T_RED }
+    else if k == K_IRON { T_FIT } else if k == K_TORN { T_TORN } else if k == K_CLOTH { T_CANVAS } else if k == K_RUST { T_STEEL } else if k == K_LINE { T_ROPE } else if k == K_MAST { T_TEAK } else { T_NONE }
+}
+pub fn build_outside(mut g: bloodshot.Geometry3D, k: Skins) -> Outside needs { std.sys.Fs, std.tasks.Tasks } fails { bloodshot.Error } {
+    let sh = build_ship()
+    let ids: Vec<bloodshot.MeshId> = []
+    let part: u64 = 0
+    let kind: Vec<u64> = []; let rest: Vec<bloodshot.MeshId> = []; let zone: Vec<bloodshot.DynamicMesh3D> = []; let zone_mesh: Vec<bloodshot.Mesh3D> = []
+    for m in move sh.m {
+        let a = m
+        if a.indices.len() == 0 { ids.push(bloodshot.MeshId { index: 0xFFFF_FFFFu32 }) } else { if part % KINDS == K_LIT || part % KINDS == K_DIM { pane_rooms(mut a) }; let wear: Vec<bloodshot.Paint3D> = if part % KINDS == K_BLACK || part % KINDS == K_WHITE { wear_hull(a, part % KINDS == K_BLACK) } else if part % KINDS == K_MAST { wear_wood(a) } else { [] }
+            fit(k, ship_skin(part % KINDS), mut a)
+            if part < KINDS {
+                let left = a.clone(); let z = take_zone(mut left, wear); let cut = z.0.indices.len() > 0
+                if cut {
+                    kind.push(part); zone_mesh.push(z.0.clone())
+                    if z.1.len() > 0 { zone.push(g.painted_dynamic_mesh(z.0.clone(), z.1.view_of(), false)?); rest.push(if left.indices.len() > 0 { g.painted_mesh(move left, wear.view_of())? } else { bloodshot.MeshId { index: 0xFFFF_FFFFu32 } }) }
+                    else { zone.push(g.add_dynamic_mesh(z.0.clone(), false)?); rest.push(if left.indices.len() > 0 { g.add(move left) } else { bloodshot.MeshId { index: 0xFFFF_FFFFu32 } }) }
+                }
+            }
+            if wear.len() > 0 { ids.push(g.painted_mesh(move a, wear.view_of())?) } else { ids.push(g.add(move a)) } }
+        part += 1
+    }
+    let f = build_funnel(); let b = build_boat()
+    let buff = f.0.clone(); let black = f.1.clone(); let hull = b.0.clone(); let wood = b.1.clone(); let solid = berg_new(true); let bi = berg_ready(solid, 0.08)?
+    let lumps: Vec<bloodshot.MeshId> = []; for i in 0u64..4 { lumps.push(g.add(lump_mesh(i * 13 + 5))) }
+    boxmap(mut hull, 0, 0); boxmap(mut wood, 0, 0)
+    let tar = wear_funnel(buff); fit(k, T_BUFF, mut buff); fit(k, T_SOOT, mut black); fit(k, T_BOAT, mut hull); fit(k, T_TEAK, mut wood)
+    let fall = FallKit { kind: move kind, rest: move rest, zone: move zone, zone_mesh: move zone_mesh, buff: g.painted_dynamic_mesh(buff.clone(), tar.view_of(), false)?, black: g.add_dynamic_mesh(black.clone(), false)?, stays: g.add_dynamic_mesh(f.2.clone(), false)?, buff_mesh: buff.clone(), black_mesh: black.clone(), stay_mesh: f.2.clone() }
+    let p = build_people(44); let q = build_crowd(false); let qh = build_crowd(true); let fo = build_fore(); let cl = build_cling(); let rw = build_rower(); let pd = poop_mesh(); fit(k, T_DECK, mut pd)
+    Outside {
+        ship: move ids
+        buff: g.painted_mesh(move buff, tar.view_of())?, black: g.add(move black), wires: g.add(f.2.clone()), aerial: g.add(build_aerial())
+        boat: g.add(move hull), boat_wood: g.add(move wood)
+        coat: g.add(p.0.clone()), belt: g.add(p.1.clone()), crowd: g.add(q.0.clone()), crowd_belt: g.add(q.1.clone()), high: g.add(qh.0.clone()), high_belt: g.add(qh.1.clone()), fore: g.add(fo.0.clone()), fore_belt: g.add(fo.1.clone()), oars: g.add(build_oars())
+        oar: g.add(build_oar()), rower: g.add(rw.0.clone()), rower_belt: g.add(rw.1.clone()), cling: g.add(cl.0.clone()), cling_belt: g.add(cl.1.clone()), poop: g.painted_mesh(move pd, poop_paint().view_of())?
+        solid, lumps: move lumps, berg: g.painted_mesh(bi.0.clone(), bi.1.view_of())?, chunk: g.add(build_chunk()), ball: g.add(bloodshot.Mesh3D.icosphere(1.0, 2u32))
+        panel: g.add(bloodshot.Mesh3D.panel())
+        ring: g.add(sea_ring(0.0, PATCH_X, 0.0, PATCH_Z)), calm: g.add(sea_full())
+        patch: g.painted_dynamic_mesh(sea_patch_mesh(), sea_paint(SeaState {}, 0.0).view_of(), false)?
+        spray: g.add_dynamic_mesh(spray_mesh(), false)?
+        sky: bake_sky(mut g)?
+        ripple: bake_ripples(mut g, 2048u32, 130, 0.030, 17, 2.0, 150.0)?
+        plates: bake_plates(mut g)?
+        planks: bake_planks(mut g, 16u32, v(0.56, 0.47, 0.35))?
+        ice: bake_grime(mut g, 3.0, 0.20)?, chips: bake_chips(mut g)?, rooms: bake_rooms(mut g)?, fall: move fall
+    }
+}
+
+priv const LAMP: bloodshot.V3 = bloodshot.V3 { x: 1.0, y: 0.74, z: 0.48 }          // carbon filament, about 2200 K, seen by a camera set for 2700 K
+/// Lamp colour as steam fails: dimmer means redder.
+priv fn lamp_rgb(level: f32) -> bloodshot.V3 {
+    let l = c01(level)
+    v(LAMP.x * l, LAMP.y * powf(l, 1.22), LAMP.z * powf(l, 1.55))
+}
+priv fn mat(albedo: bloodshot.V3, roughness: f32) -> bloodshot.Material3D { bloodshot.Material3D { albedo, roughness } }
+
+/// Everything about one exterior instant.
+pub struct Now {
+    m: f32                        // minutes after 11 p.m.
+    t: f32                        // seconds into the shot
+    lamp: f32 = 1.0               // electric light level
+    bow: bloodshot.Transform3D = bloodshot.Transform3D {}
+    stern: bloodshot.Transform3D = bloodshot.Transform3D {}
+    show_bow: bool = true
+    funnels: [bool; 4] = [true, true, true, true]
+    broken: bool = false
+    boats: bool = true
+    falling: bool = false         // the first funnel and the house round it are drawn by put_fall
+}
+
+priv fn paint(q: Skins, o: Outside, k: u64, lamp: f32) -> bloodshot.Material3D {
+    let base = plain(o, k, lamp)
+    let one = v(1.0, 1.0, 1.0)
+    dress(q, ship_skin(k), base, if k == K_MAST { v(0.50, 0.56, 0.60) } else if k == K_RED { v(1.05, 1.20, 1.15) } else if k == K_RUST { v(0.30, 0.095, 0.065) } else if k == K_CLOTH { v(0.95, 0.95, 0.90) } else if k == K_BLACK { v(2.2, 2.2, 2.25) } else if k == K_DECK && lamp <= 0.0 { v(0.46, 0.48, 0.50) } else { one }, if k == K_BLACK { 0.8 } else if k == K_DECK && lamp <= 0.0 { 0.55 } else { 1.0 })
+}
+priv fn plain(o: Outside, k: u64, lamp: f32) -> bloodshot.Material3D {
+    let c = lamp_rgb(lamp)
+    if k == K_BLACK { return bloodshot.Material3D { albedo: v(0.013, 0.013, 0.015), roughness: 0.38, normal_map: o.plates, clearcoat: 0.18, coat_roughness: 0.20 } }
+    if k == K_WHITE { return bloodshot.Material3D { albedo: v(0.70, 0.69, 0.65), roughness: 0.42 } }
+    if k == K_DECK { return bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 0.62, albedo_map: o.planks, uv_scale: 0.492 } }
+    if k == K_WARM { return bloodshot.Material3D { albedo: v(0.70, 0.68, 0.62), roughness: 0.5 } }
+    if k == K_IRON { return mat(v(0.035, 0.035, 0.036), 0.5) }
+    if k == K_RED { return bloodshot.Material3D { albedo: v(0.105, 0.017, 0.012), roughness: 0.55, normal_map: o.plates } }
+    if k == K_CLOTH { return mat(v(0.58, 0.55, 0.47), 0.85) }
+    if k == K_RUST { return mat(v(0.20, 0.062, 0.042), 0.55) }
+    if k == K_LINE { return mat(v(0.36, 0.27, 0.16), 0.85) }
+    if k == K_GOLD { return mat(v(0.52, 0.32, 0.07), 0.4) }
+    if k == K_LIT { return bloodshot.Material3D { albedo: v(0.02, 0.02, 0.02), roughness: 0.3, emission: v(c.x, c.y * 0.84, c.z * 0.62).mul(1.9), emissive_map: o.rooms } }
+    if k == K_DIM { return bloodshot.Material3D { albedo: v(0.02, 0.02, 0.02), roughness: 0.3, emission: v(c.x, c.y * 0.80, c.z * 0.55).mul(0.55), emissive_map: o.rooms } }
+    if k == K_GLASS { return mat(v(0.010, 0.011, 0.013), 0.08) }
+    if k == K_ROPE { return bloodshot.Material3D { albedo: v(0.10, 0.09, 0.075), roughness: 0.8, shadow_group: 7u8 } }
+    if k == K_BRONZE { return bloodshot.Material3D { albedo: v(0.50, 0.33, 0.14), roughness: 0.38, metallic: 0.55 } }
+    if k == K_MAST { return mat(v(0.16, 0.085, 0.045), 0.5) }
+    mat(v(0.045, 0.040, 0.036), 0.75)
+}
+
+pub fn put_half(q: Skins, o: Outside, mut s: bloodshot.Scene3D, aft: bool, xf: bloodshot.Transform3D, lamp: f32, torn: bool, gone: bool) {
+    let off = if aft { KINDS } else { 0 }
+    for k in 0..KINDS {
+        if k == K_TORN && !torn { continue }
+        let id = o.ship[k + off]
+        if gone && !aft { for i in 0..o.fall.kind.len() { if o.fall.kind[i] == k { id = o.fall.rest[i] } } }
+        if id.index == 0xFFFF_FFFFu32 { continue }
+        s.instance(id, xf, paint(q, o, k, lamp))
+    }
+}
+priv fn funnel_buff(q: Skins) -> bloodshot.Material3D { dress(q, T_BUFF, bloodshot.Material3D { albedo: v(0.44, 0.255, 0.110), roughness: 0.62 }, v(0.66, 0.92, 1.15), 1.15) }
+priv fn funnel_black(q: Skins) -> bloodshot.Material3D { dress(q, T_SOOT, mat(v(0.012, 0.012, 0.012), 0.55), v(1.0, 1.0, 1.0), 1.0) }
+pub fn put_funnel(q: Skins, o: Outside, mut s: bloodshot.Scene3D, xf: bloodshot.Transform3D, wires: bool) {
+    s.instance(o.buff, xf, funnel_buff(q))
+    s.instance(o.black, xf, funnel_black(q))
+    if wires { s.instance(o.wires, xf, bloodshot.Material3D { albedo: v(0.07, 0.07, 0.07), roughness: 0.6, shadow_group: 7u8 }) }
+}
+pub fn funnel_seat(i: u64) -> bloodshot.Transform3D { let p = w(FUNNELS[i], 58.0, 0.0); bloodshot.Transform3D.at(p) }
+
+// Lowering times (minutes after 11 p.m.), from Fitch, Layton and Wormstedt.
+@derive(Copy)
+priv struct Boat { st: u64, side: f32, at: f32 }
+priv const BOATS: [Boat; 16] = [
+    Boat { st: 3, side: -1.0, at: 100.0 }, Boat { st: 2, side: -1.0, at: 103.0 }, Boat { st: 1, side: -1.0, at: 115.0 }, Boat { st: 0, side: -1.0, at: 125.0 }
+    Boat { st: 0, side: 1.0, at: 162.0 }, Boat { st: 1, side: 1.0, at: 170.0 }, Boat { st: 2, side: 1.0, at: 130.0 }, Boat { st: 3, side: 1.0, at: 120.0 }
+    Boat { st: 4, side: -1.0, at: 152.0 }, Boat { st: 5, side: -1.0, at: 155.0 }, Boat { st: 6, side: -1.0, at: 157.0 }, Boat { st: 7, side: -1.0, at: 158.0 }
+    Boat { st: 4, side: 1.0, at: 170.0 }, Boat { st: 5, side: 1.0, at: 150.0 }, Boat { st: 6, side: 1.0, at: 145.0 }, Boat { st: 7, side: 1.0, at: 140.0 }
+]
+/// People stand upright in the world while the deck under them tilts: the mesh is sheared about the height of the deck, `y0` feet up.
+priv fn upright(xf: bloodshot.Transform3D, y0: f32) -> bloodshot.Transform3D {
+    let k = 1.0 / mx(xf.y.y, 0.35); let a = mx(mn(xf.x.y * k, 0.46), -0.46); let b = mx(mn(xf.z.y * k, 0.36), -0.36)
+    let up = xf.y.add(xf.x.mul(a)).add(xf.z.mul(b)); up = up.mul(1.0 / up.length())
+    bloodshot.Transform3D { y: up, origin: xf.origin.add(xf.y.sub(up).mul(y0 * FT)), ..xf }
+}
+priv fn folk(mut s: bloodshot.Scene3D, coat: bloodshot.MeshId, belt: bloodshot.MeshId, xf: bloodshot.Transform3D) {
+    s.instance(coat, xf, mat(v(0.085, 0.076, 0.072), 0.95)); s.instance(belt, xf, mat(v(0.55, 0.51, 0.42), 0.9))
+}
+pub fn put_crowd(o: Outside, mut s: bloodshot.Scene3D, stern: bloodshot.Transform3D) {
+    folk(mut s, o.crowd, o.crowd_belt, upright(stern, 43.6)); folk(mut s, o.high, o.high_belt, upright(stern, 58.6))
+}
+pub fn put_fore(o: Outside, mut s: bloodshot.Scene3D, bow: bloodshot.Transform3D) { folk(mut s, o.fore, o.fore_belt, upright(bow, 58.6)) }
+pub fn put_boat(q: Skins, o: Outside, mut s: bloodshot.Scene3D, xf: bloodshot.Transform3D, full: bool, oars: bool) {
+    s.instance(o.boat, xf, dress(q, T_BOAT, mat(v(0.68, 0.67, 0.63), 0.45), v(1.0, 1.0, 1.0), 1.0))
+    s.instance(o.boat_wood, xf, dress(q, T_TEAK, mat(v(0.24, 0.13, 0.06), 0.55), v(1.0, 1.0, 1.0), 1.0))
+    if full {
+        s.instance(o.coat, xf, mat(v(0.125, 0.112, 0.104), 0.95))
+        s.instance(o.belt, xf, mat(v(0.55, 0.51, 0.42), 0.9))
+    }
+    if oars { s.instance(o.oars, xf, mat(v(0.30, 0.20, 0.10), 0.6)) }
+}
+priv fn put_boats(k: Skins, o: Outside, mut s: bloodshot.Scene3D, n: Now) {
+    for i in 0u64..16 {
+        let b = BOATS[i]
+        let aft = b.st >= 4
+        let ship = if aft { n.stern } else { n.bow }
+        let x = BOAT_X[b.st]
+        let wait = n.m - b.at + n.t / 60.0
+        if wait < -8.0 {
+            s_put(k, o, mut s, ship.compose(bloodshot.Transform3D.at(w(x, 58.6, b.side * 42.6))), false)
+        } else if wait < 0.0 {
+            s_put(k, o, mut s, ship.compose(bloodshot.Transform3D.at(w(x, 58.4, b.side * 49.8))), wait > -4.0)
+        } else if wait < 3.0 {
+            // On the falls, going down the side.
+            let y = mix(58.0, 4.0, wait / 3.0)
+            let top = ship.point(w(x, 68.0, b.side * 49.6)); let y0 = ship.point(w(x, y, b.side * 49.8)).y
+            let at = v(top.x, mx(y0, 0.0), top.z + b.side * 0.4)
+            s_put(k, o, mut s, bloodshot.Transform3D.at(at), true)
+            for e in [-10.5f32, 10.5] {
+                let a = ship.point(w(x + e, 68.2, b.side * 49.6)); let c = at.add(v(e * FT * 0.95, 1.2, 0.0))
+                let d = a.sub(c); let l = d.length()
+                s.instance(o.chunk, bloodshot.Transform3D.align_y(a.add(c).mul(0.5), d).scaled(0.03, l * 0.5, 0.03), mat(v(0.2, 0.17, 0.12), 0.9))
+            }
+        } else {
+            let away = mn((wait - 3.0) * 60.0 * 0.42, 420.0)
+            let ang = (rnd(i + 5) - 0.5) * 1.3
+            let bob = 0.03 * sin(n.t * 1.1 + fi(i))
+            let base = v(x * FT + away * sin(ang), -0.32 + bob, b.side * (18.0 + away * cos(ang)))
+            put_boat(k, o, mut s, bloodshot.Transform3D.at(base).yaw(rnd(i + 21) * 6.0), true, true)
+        }
+    }
+}
+priv fn s_put(k: Skins, o: Outside, mut s: bloodshot.Scene3D, xf: bloodshot.Transform3D, full: bool) { put_boat(k, o, mut s, xf, full, false) }
+
+/// The whole ship, whole or in two, with her lamps.
+pub fn put_ship(k: Skins, o: Outside, mut s: bloodshot.Scene3D, n: Now) {
+    if n.show_bow { put_half(k, o, mut s, false, n.bow, n.lamp, n.broken, n.falling) }
+    put_half(k, o, mut s, true, n.stern, n.lamp, n.broken, false)
+    if n.show_bow && !n.broken { s.instance(o.aerial, n.bow, mat(v(0.10, 0.09, 0.075), 0.8)) }
+    for i in 0u64..4 {
+        if n.funnels[i] && (i == 3 || n.show_bow) { put_funnel(k, o, mut s, (if i == 3 { n.stern } else { n.bow }).compose(funnel_seat(i)), true) }
+    }
+    if n.boats { put_boats(k, o, mut s, n) }
+    if n.lamp > 0.004 {
+        let c0 = lamp_rgb(n.lamp); let c = v(c0.x, c0.y * 0.88, c0.z * 0.70)
+        for i in 0u64..7 {
+            for q in [1.0f32, -1.0] {
+                let x = 216.0 + fi(i) * 72.0
+                let ship = if x < CUT { n.bow } else { n.stern }
+                if x < CUT && !n.show_bow { continue }
+                s.point_light(o.panel, bloodshot.PointLight3D { position: ship.point(w(x, 67.0, q * 27.0)), intensity: c.mul(6.5), softening2: 0.05, radius: 0.12 })
+                s.instance(o.ball, bloodshot.Transform3D.at(ship.point(w(x, 68.1, q * 27.0))).scaled(0.10, 0.10, 0.10), bloodshot.Material3D { emission: c.mul(9.0) })
+            }
+        }
+        // Lamps by the funnels wash their lower half.
+        for i in 0u64..4 {
+            if (!n.funnels[i] && !(i == 0 && n.falling)) || (i < 3 && !n.show_bow) { continue }
+            for q in [1.0f32, -1.0] { s.point_light(o.panel, bloodshot.PointLight3D { position: (if i == 3 { n.stern } else { n.bow }).point(w(FUNNELS[i] + 6.0, 74.0, q * 34.0)), intensity: v(c.x, c.y * 1.12, c.z * 1.25).mul(15.0), softening2: 6.0, radius: 0.3, specular_scale: 0.3, ignore: 7u8 }) }
+        }
+        // Lamps under the deckhead of the A deck promenade light the house side.
+        for i in 0u64..8 {
+            for q in [1.0f32, -1.0] {
+                let x = 222.0 + fi(i) * 64.0
+                let ship = if x < CUT { n.bow } else { n.stern }
+                if x < CUT && !n.show_bow { continue }
+                s.point_light(o.panel, bloodshot.PointLight3D { position: ship.point(w(x, 56.0, q * 38.0)), intensity: c.mul(3.2), softening2: 0.05, radius: 0.12 })
+            }
+        }
+        if n.show_bow {
+            // Masthead light and the red and green side lights.
+            let mh = n.bow.point(w(136.0, 145.0, 0.0))
+            s.instance(o.ball, bloodshot.Transform3D.at(mh).scaled(0.16, 0.16, 0.16), bloodshot.Material3D { emission: v(3.4, 2.5, 1.5).mul(n.lamp) })
+            let port_l = n.bow.point(w(192.0, 64.0, 48.6)); let star_l = n.bow.point(w(192.0, 64.0, -48.6))
+            s.instance(o.ball, bloodshot.Transform3D.at(port_l).scaled(0.13, 0.13, 0.13), bloodshot.Material3D { emission: v(9.0, 0.35, 0.2).mul(n.lamp) })
+            s.instance(o.ball, bloodshot.Transform3D.at(star_l).scaled(0.13, 0.13, 0.13), bloodshot.Material3D { emission: v(0.3, 6.0, 2.2).mul(n.lamp) })
+        }
+    }
+}
+
+pub fn sea_mat(o: Outside) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: WATER, roughness: 0.026, base_ior: 1.333, normal_map: o.ripple }
+}
+/// Calm sea, or a calm sea with a working patch let into it.
+pub fn put_sea(o: Outside, mut s: bloodshot.Scene3D, st: Option<SeaState>, t: f32, drift: f32) {
+    match st {
+        .None => s.instance(o.calm, bloodshot.Transform3D.at(v(drift, 0.0, 0.0)), sea_mat(o))
+        .Some(q) => {
+            s.instance(o.ring, bloodshot.Transform3D.at(v(q.x0, 0.0, q.z0)), sea_mat(o))
+            s.dynamic_instance(o.patch, SeaSource { s: q, t }, 0, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 0.026, base_ior: 1.333, normal_map: o.ripple })
+            s.dynamic_paint(o.patch, sea_paint(q, t).view_of())
+        }
+    }
+}
+pub fn put_spray(o: Outside, mut s: bloodshot.Scene3D, q: Spray, glow: bloodshot.V3) {
+    s.dynamic_instance(o.spray, spray_source(q), 0, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: v(0.80, 0.84, 0.87), roughness: 0.3, diffuse_transmission: 0.45, emission: glow })
+}
+
+pub fn put_edge(o: Outside, mut s: bloodshot.Scene3D, move e: Edge) {
+    s.dynamic_instance(o.spray, edge_source(move e), 0, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: v(0.80, 0.84, 0.87), roughness: 0.3, diffuse_transmission: 0.45 })
+}
+pub fn ice_mat(k: Skins, o: Outside, lift: f32) -> bloodshot.Material3D { dress(k, T_ICE, bloodshot.Material3D { albedo: v(0.62, 0.76, 0.88).mul(lift), roughness: 0.30, albedo_map: o.ice, normal_map: o.chips, uv_scale: 0.22, base_ior: 1.31, subsurface_radius: v(0.10, 0.34, 0.46) }, v(0.80, 0.80, 0.80).mul(lift), 0.8) }
+/// The colour comes from the ice itself, point by point; no picture is laid over it.
+priv fn berg_mat(k: Skins, lift: f32) -> bloodshot.Material3D {
+    let grain = if has(k, T_ICE) { k.p[T_ICE].normal } else { bloodshot.Map3D {} }
+    bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0).mul(lift), roughness: 0.33, base_ior: 1.31, subsurface_radius: v(0.012, 0.035, 0.055), normal_map: grain, triplanar_scale: 0.42, normal_strength: 1.1 }
+}
+pub fn put_berg(k: Skins, o: Outside, mut s: bloodshot.Scene3D, at: bloodshot.V3, turn: f32, lift: f32) {
+    s.instance(o.berg, bloodshot.Transform3D.at(at).yaw(turn), berg_mat(k, lift))
+}

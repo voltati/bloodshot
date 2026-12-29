@@ -1,0 +1,198 @@
+/// The after end seen close: the weathered poop deck, its fittings, people holding on, and the men at the oars.
+namespace bloodshot.titanic
+
+priv const POOP_NX: u64 = 260
+priv const POOP_NZ: u64 = 150
+priv fn poop_xz(i: u64) -> (f32, f32) {
+    let x = mix(777.5, 880.5, fi(i % (POOP_NX + 1)) / fi(POOP_NX)); let a = fi(i / (POOP_NX + 1)) / fi(POOP_NZ) * 2.0 - 1.0
+    (x, a * mx(hb(x, 39.4) - 0.5, 0.2))
+}
+pub fn poop_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}; let row = POOP_NX + 1
+    for i in 0..row * (POOP_NZ + 1) { let q = poop_xz(i); m.vertex(w(q.0, 39.47, q.1), v(0.0, 1.0, 0.0), q.0 * FT, q.1 * FT) }
+    for j in 0..POOP_NZ { for i in 0..POOP_NX { let a = j * row + i; m.triangle(a, a + row, a + row + 1); m.triangle(a, a + row + 1, a + 1) } }
+    move m
+}
+/// Dark waterways, foot-worn lanes, rust weeping from the iron, and water still running down the planks.
+pub fn poop_paint() -> Vec<bloodshot.Paint3D> {
+    let out: Vec<bloodshot.Paint3D> = []
+    for i in 0..(POOP_NX + 1) * (POOP_NZ + 1) {
+        let q = poop_xz(i); let x = q.0; let z = q.1; let edge = hb(x, 39.4) - absf(z)
+        let blot = 0.5 + 0.5 * fbm(v(x * 0.055, z * 0.075, 2.0), 4); let fine = 0.5 + 0.5 * noise(v(x * 0.16, z * 2.3, 9.0))
+        let c = (0.50 + 0.62 * blot) * (0.76 + 0.34 * fine)
+        // Lanes trodden pale beside the benches.
+        let lane = ss(3.2, 0.6, absf(absf(z) - 11.0 - 1.5 * noise(v(x * 0.05, 0.0, 4.0)))); c = c * (1.0 + 0.22 * lane)
+        let run = ss(0.12, 0.62, noise(v(x * 0.035 + 0.6 * noise(v(x * 0.1, z * 0.3, 1.0)), z * 0.62, 5.0)) + 0.35 * blot)
+        let tint = v(1.0, 1.0, 1.0).mul(c * mix(1.0, 0.46, run))
+        for s in [1.0f32, -1.0] { for bxx in [800.0f32, 830.0, 856.0, 789.0] {
+            let bz = if bxx == 789.0 { s * 22.0 } else { s * (hb(bxx, 39.0) - 4.0) }; let along = bxx - x; let off = absf(z - bz + 0.5 * noise(v(x * 0.4, z, 3.0)))
+            if along > -2.5 && along < 24.0 { let k = ss(2.3, 0.3, off) * ss(24.0, 1.0, mx(along, 0.0)) * (0.35 + 0.65 * fine); tint = tint.lerp(v(0.50, 0.25, 0.13).mul(c), 0.62 * k) }
+        } }
+        tint = tint.lerp(v(0.16, 0.16, 0.17), ss(2.0, 1.5, edge) * 0.85)
+        out.push(bloodshot.Paint3D { tint: v(mn(tint.x, 1.0), mn(tint.y, 1.0), mn(tint.z, 1.0)), source: w(x, 39.47, z), roughness_delta: mix(0.12, -0.42, run) - 0.25 * ss(2.0, 1.5, edge) })
+    }
+    move out
+}
+
+/// What stood on the poop: cranes, benches, capstans, ventilators, rope, and the docking bridge on its posts.
+priv fn build_poop(mut sh: Ship) {
+    let hi: f32 = 39.4
+    for s in [1.0f32, -1.0] {
+        sea_crane(mut sh, 789.0, hi, s * 22.0)
+        capstan(mut sh, 853.0, hi, s * 9.0, 1.0); capstan(mut sh, 815.0, hi, s * 27.5, 0.8)
+        for q in [(808.0f32, 9.0f32, 3.4f32, 0.62f32), (826.0, 15.5, 2.7, 0.5), (834.0, 7.0, 3.0, 0.55), (861.0, 4.5, 2.3, 0.42), (796.0, 6.5, 2.6, 0.5)] { mushroom(mut sh, q.0, hi, s * q.1, q.2, q.3) }
+        coil(mut sh, 822.0, hi, s * 24.0, 1.4); coil(mut sh, 848.0, hi, s * 17.0, 1.3); coil(mut sh, 866.0, hi, s * 7.5, 1.1)
+        stair(mut sh, 768.5, 30.5, 777.0, hi, s * 14.0, 3.2); stair(mut sh, 829.5, hi, 838.0, 48.4, s * 19.0, 2.6)
+        // Slatted benches, back to back in pairs, with iron ends.
+        for i in 0u64..3 { for j in 0u64..2 {
+            let x0 = 803.0 + fi(i) * 10.6; let z = s * (3.0 + fi(j) * 16.5)
+            for g in 0u64..4 { bx(mut sh, K_MAST, Bx { x0, x1: x0 + 6.6, y0: hi + 1.42, y1: hi + 1.52, z0: z + s * (0.1 + 0.42 * fi(g)) - 0.17, z1: z + s * (0.1 + 0.42 * fi(g)) + 0.17 }) }
+            for g in 0u64..3 { bx(mut sh, K_MAST, Bx { x0, x1: x0 + 6.6, y0: hi + 1.75 + 0.45 * fi(g), y1: hi + 2.05 + 0.45 * fi(g), z0: z - s * 0.12 - 0.05, z1: z - s * 0.12 + 0.05 }) }
+            for e in [0.4f32, 3.3, 6.2] { bx(mut sh, K_IRON, Bx { x0: x0 + e - 0.07, x1: x0 + e + 0.07, y0: hi, y1: hi + 3.0, z0: z - s * 0.2 - 0.07, z1: z - s * 0.2 + 0.07 }); bx(mut sh, K_IRON, Bx { x0: x0 + e - 0.07, x1: x0 + e + 0.07, y0: hi, y1: hi + 1.4, z0: z + s * 1.4 - 0.07, z1: z + s * 1.4 + 0.07 }); bx(mut sh, K_IRON, Bx { x0: x0 + e - 0.07, x1: x0 + e + 0.07, y0: hi + 1.28, y1: hi + 1.42, z0: mn(z, z + s * 1.4), z1: mx(z, z + s * 1.4) }) }
+        } }
+    }
+    // Docking bridge: planks on steel beams, open underneath, with telegraphs and a wheel.
+    let y: f32 = 48.5
+    bx(mut sh, K_DECK, Bx { x0: 838.1, x1: 845.9, y0: y - 0.16, y1: y, z0: -39.9, z1: 39.9 })
+    for x in [838.0f32, 842.0, 846.0] { bx(mut sh, K_WHITE, Bx { x0: x - 0.12, x1: x + 0.12, y0: y - 0.95, y1: y + 0.05, z0: -40.0, z1: 40.0 }) }
+    for i in 0u64..21 { let z = -40.0 + 4.0 * fi(i); bx(mut sh, K_WHITE, Bx { x0: 838.0, x1: 846.0, y0: y - 0.62, y1: y - 0.16, z0: z - 0.08, z1: z + 0.08 }) }
+    rail(mut sh, v(838.0, y, -40.0), v(838.0, y, 40.0)); rail(mut sh, v(846.0, y, -40.0), v(846.0, y, 40.0))
+    for s in [1.0f32, -1.0] {
+        rail(mut sh, v(838.0, y, s * 40.0), v(846.0, y, s * 40.0))
+        for z in [13.0f32, 25.0, 37.0] { for x in [838.4f32, 845.6] { tube(mut sh, K_WHITE, v(x, hi, s * z), v(x, y - 0.6, s * z), 0.24, 0.24, 10) }
+            tube(mut sh, K_WHITE, v(838.4, hi + 2.0, s * z), v(845.6, y - 1.2, s * z), 0.09, 0.09, 6); tube(mut sh, K_WHITE, v(845.6, hi + 2.0, s * z), v(838.4, y - 1.2, s * z), 0.09, 0.09, 6) }
+        tube(mut sh, K_BRONZE, v(840.5, y, s * 6.0), v(840.5, y + 3.1, s * 6.0), 0.34, 0.24, 14); tube(mut sh, K_BRONZE, v(840.5, y + 3.7, s * 6.0 - 0.4), v(840.5, y + 3.7, s * 6.0 + 0.4), 0.72, 0.72, 20)
+        block(mut sh, K_WHITE, 844.0, y, s * 15.0, 2.0, 2.6, 3.4); block(mut sh, K_MAST, 844.0, y + 2.6, s * 15.0, 2.2, 0.14, 3.6)
+    }
+    tube(mut sh, K_BRONZE, v(842.5, y, 0.0), v(842.5, y + 2.9, 0.0), 0.5, 0.36, 16)
+    for i in 0u64..20 { let a = fi(i) * PI / 10.0; let c = fi(i + 1) * PI / 10.0; tube(mut sh, K_MAST, v(842.0, y + 3.2 + 1.9 * sin(a), 1.9 * cos(a)), v(842.0, y + 3.2 + 1.9 * sin(c), 1.9 * cos(c)), 0.12, 0.12, 6); if i % 3 == 0 { tube(mut sh, K_MAST, v(842.0, y + 3.2, 0.0), v(842.0, y + 3.2 + 2.3 * sin(a), 2.3 * cos(a)), 0.07, 0.07, 5) } }
+    tube(mut sh, K_MAST, v(878.0, hi, 0.0), v(890.0, 66.0, 0.0), 0.35, 0.18, 12)
+    // Seams of the margin planks and the iron waterway lip.
+    for s in [1.0f32, -1.0] { for i in 0u64..32 { let a = 779.0 + 3.1 * fi(i); let b1 = a + 3.1; tube(mut sh, K_IRON, v(a, hi + 0.12, s * (hb(a, hi) - 2.1)), v(b1, hi + 0.12, s * (hb(b1, hi) - 2.1)), 0.10, 0.10, 6) } }
+}
+
+/// People on the poop when it stands nearly upright: they hang from the rails and stand on whatever crosses the deck.
+/// "Up" for them is the ship's after end.
+pub fn build_cling() -> (bloodshot.Mesh3D, bloodshot.Mesh3D) {
+    let coat = bloodshot.Mesh3D {}; let belt = bloodshot.Mesh3D {}
+    for i in 0u64..86 {
+        let a = bloodshot.Mesh3D {}; let bb = bloodshot.Mesh3D {}; let r = rnd(i * 7 + 3001); let s: f32 = if rnd(i * 7 + 3002) > 0.42 { 1.0 } else { -1.0 }
+        let where = i % 8; let x: f32 = 0.0; let z: f32 = 0.0; let y: f32 = 40.7
+        if where < 4 { x = mix(806.0, 876.0, sqrt(r)); z = s * (hb(x, 39.4) - 1.0 - 0.8 * rnd(i * 7 + 3003)) }
+        else if where < 6 { x = 803.0 + 10.6 * fi(i % 3) + 6.9; z = s * (3.4 + 16.5 * fi((i / 3) % 2) + 1.0 * r) }
+        else if where < 7 { x = 846.4; z = s * 37.0 * r; y = 47.2 }
+        else { x = 838.0 + 7.0 * rnd(i * 7 + 3006); z = s * (12.6 + 12.0 * fi(i % 3)); y = 41.2 }
+        let tall = 0.76 + 0.14 * rnd(i * 7 + 3004)
+        rod(mut a, v(0.0, 0.0, 0.0), v(0.0, 0.86, 0.0), 0.13, 0.16, 8)
+        figure(mut a, mut bb, v(0.0, 0.84, 0.0), tall, v(0.16 * (rnd(i + 3040) - 0.5), 0.0, 0.16 * (rnd(i + 3060) - 0.5)), rnd(i * 7 + 3005) * 6.28, i * 17 + 5200)
+        // An arm thrown up to a hold.
+        if i % 3 != 0 { rod(mut a, v(0.17, 1.30, 0.0), v(0.24, 1.86, 0.12), 0.055, 0.04, 7) }
+        if i % 4 == 1 { rod(mut a, v(-0.17, 1.30, 0.0), v(-0.10, 1.82, 0.16), 0.055, 0.04, 7) }
+        let up = v(1.0, 0.10 + 0.22 * (rnd(i + 3080) - 0.5), 0.34 * (rnd(i + 3100) - 0.5)); let at = bloodshot.Transform3D.align_y(w(x, y, z), up)
+        coat.push_mesh(a, at); belt.push_mesh(bb, at)
+    }
+    (move coat, move belt)
+}
+
+// ---- the lifeboat's crew ----
+priv const STROKE: f32 = 2.6
+priv const CATCH: f32 = 0.7
+/// One oar: the loom inboard of the origin, blade 3.9 m outboard along Z, its flat facing Y.
+pub fn build_oar() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    rod(mut m, v(0.0, 0.0, -1.05), v(0.0, 0.0, -0.75), 0.021, 0.024, 10); rod(mut m, v(0.0, 0.0, -0.75), v(0.0, 0.0, 3.15), 0.034, 0.026, 12)
+    let steps: [(f32, f32); 6] = [(3.05f32, 0.03f32), (3.25, 0.055), (3.5, 0.072), (3.8, 0.080), (3.95, 0.078), (4.0, 0.05)]
+    for i in 0u64..5 { let p = steps[i]; let q = steps[i + 1]
+        for s in [1.0f32, -1.0] { let h = s * 0.011
+            if s > 0.0 { quad(mut m, v(-p.1, h, p.0), v(-q.1, h, q.0), v(q.1, h, q.0), v(p.1, h, p.0)) } else { quad(mut m, v(p.1, h, p.0), v(q.1, h, q.0), v(-q.1, h, q.0), v(-p.1, h, p.0)) }
+            quad(mut m, v(s * p.1, -0.011, p.0), v(s * q.1, -0.011, q.0), v(s * q.1, 0.011, q.0), v(s * p.1, 0.011, p.0)) } }
+    move m
+}
+/// A seated man facing the stern with both hands forward.
+pub fn build_rower() -> (bloodshot.Mesh3D, bloodshot.Mesh3D) {
+    let coat = bloodshot.Mesh3D {}; let belt = bloodshot.Mesh3D {}
+    figure(mut coat, mut belt, v(0.0, 0.0, 0.0), 0.90, v(0.0, 0.0, 0.0), PI * 0.5, 640)
+    if belt.indices.len() == 0 { belt.push_tube(v(0.0, 0.17, 0.0), v(0.0, 0.46, 0.0), bloodshot.TubeOptions { r0: 0.205, r1: 0.195, segments: 12, cap: true }) }
+    for s in [1.0f32, -1.0] { rod(mut coat, v(0.0, 0.46, s * 0.19), v(-0.30, 0.30, s * 0.17), 0.062, 0.05, 8); rod(mut coat, v(-0.30, 0.30, s * 0.17), v(-0.56, 0.36, s * 0.07), 0.05, 0.038, 8); rod(mut coat, v(0.0, 0.04, s * 0.11), v(-0.42, 0.08, s * 0.13), 0.10, 0.085, 8) }
+    (move coat, move belt)
+}
+/// Sweep (bow +), depth of the blade (1 under water) and feather (1 flat) at a time; each oar is a little out of step.
+priv fn stroke(t: f32, late: f32) -> (f32, f32, f32) {
+    let p = fract((t - CATCH - late) / STROKE + 40.0)
+    let pull = ss(0.0, 0.40, p); let back = ss(0.50, 0.94, p)
+    (mix(mix(0.50, -0.52, pull), 0.50, back), ss(0.965, 1.0, p) + ss(0.45, 0.39, p), ss(0.43, 0.52, p) * ss(0.97, 0.86, p))
+}
+priv const THOLES: [f32; 3] = [-2.05, -0.40, 1.25]
+priv fn oar_xf(boat: bloodshot.Transform3D, i: u64, s: f32, t: f32) -> bloodshot.Transform3D {
+    let q = stroke(t, 0.05 * fi(i) + 0.03 * s); let dip = mix(0.155, 0.285, c01(q.1)); let a = q.0
+    let d = v(sin(a) * cos(dip), -sin(dip), s * cos(a) * cos(dip)); let side = d.cross(v(0.0, 1.0, 0.0)).unit(); let up = side.cross(d).unit()
+    let g = (1.0 - q.2) * 1.42; let n = up.mul(cos(g)).add(side.mul(sin(g)))
+    boat.compose(bloodshot.Transform3D { x: n.cross(d).unit(), y: n, z: d, origin: v(THOLES[i], 1.30, s * 1.30) })
+}
+pub fn put_rowing(o: Outside, mut s: bloodshot.Scene3D, boat: bloodshot.Transform3D, t: f32) {
+    for i in 0u64..3 { for side in [1.0f32, -1.0] {
+        s.instance(o.oar, oar_xf(boat, i, side, t), mat(v(0.36, 0.25, 0.14), 0.5))
+        let q = stroke(t, 0.05 * fi(i) + 0.03 * side); let lean = mix(-0.24, 0.42, c01((q.0 + 0.52) / 1.02))
+        let man = boat.compose(bloodshot.Transform3D.at(v(THOLES[i] + 0.60, 0.86, side * 0.44)).rotated_about(v(0.0, 0.0, 1.0), lean))
+        s.instance(o.rower, man, mat(v(0.110, 0.104, 0.112), 0.92)); s.instance(o.rower_belt, man, mat(v(0.55, 0.51, 0.42), 0.9))
+    } }
+}
+/// The splash where the near blades go in, for put_spray.
+pub fn oar_splash(boat: bloodshot.Transform3D, side: f32, t: f32) -> Spray {
+    let n = std.f32.floor((t - CATCH) / STROKE); let c = CATCH + n * STROKE + 0.06
+    let a = oar_xf(boat, 0, side, c).point(v(0.0, 0.0, 3.7)); let e = oar_xf(boat, 2, side, c).point(v(0.0, 0.0, 3.7))
+    Spray { at: v(a.x, 0.03, a.z), spread: v(0.16, 0.0, 0.16), vel: v(0.0, 1.05, 0.0), jitter: v(0.75, 0.75, 0.75), life: 0.42, size: 0.016, t, start: c - 0.03, stop: c + 0.16, floor: 0.0, copies: 3, gap: v((e.x - a.x) * 0.5, 0.0, (e.z - a.z) * 0.5) }
+}
+
+// ---- water thrown up where the sinking hull meets the sea ----
+priv const EDGE_N: u64 = 72
+priv const EDGE_T: u64 = 12
+priv const EDGE_DT: f32 = 0.18
+/// Where the hull's outline crosses the surface, for the last two seconds.
+pub struct Edge { p: Vec<bloodshot.V3>, up: Vec<bool>, mid: Vec<bloodshot.V3>, wide: Vec<bloodshot.V3>, t: f32, gone: f32 }
+priv fn rib(q: f32, x: f32) -> bloodshot.V3 {
+    // Across the deck, then down one side and the other.
+    if q < 0.40 { w(x, 39.6, (q / 0.40 * 2.0 - 1.0) * hb(x, 39.4)) }
+    else { let s: f32 = if q < 0.70 { 1.0 } else { -1.0 }; let y = mix(39.0, -14.0, (if q < 0.70 { q - 0.40 } else { q - 0.70 }) / 0.30); w(x, y, s * hb(x, y)) }
+}
+pub fn edge_of(t: f32, gone: f32, pose: f32 -> bloodshot.Transform3D) -> Edge {
+    let e = Edge { p: [], up: [], mid: [], wide: [], t, gone }
+    for k in 0..EDGE_T {
+        let xf = pose(mn(t - EDGE_DT * fi(k), gone - 0.02)); let lo = v(1.0e9, 0.0, 1.0e9); let hi = v(-1.0e9, 0.0, -1.0e9)
+        for i in 0..EDGE_N {
+            let q = fi(i) / fi(EDGE_N); let a: f32 = 620.0; let b1: f32 = 880.0
+            let ok = xf.point(rib(q, b1)).y > 0.0 && xf.point(rib(q, a)).y < 0.0
+            for _ in 0u64..12 { let c = (a + b1) * 0.5; if xf.point(rib(q, c)).y > 0.0 { b1 = c } else { a = c } }
+            let p = xf.point(rib(q, a)); e.p.push(p); e.up.push(ok)
+            if ok { lo = lo.min(p); hi = hi.max(p) }
+        }
+        e.mid.push(lo.add(hi).mul(0.5)); e.wide.push(hi.sub(lo).mul(0.5))
+    }
+    move e
+}
+pub struct EdgeSource { e: Edge, rest: Vec<bloodshot.V3>, per: u64 }
+pub fn edge_source(move e: Edge) -> EdgeSource { let o = bloodshot.Mesh3D.octahedron(1.0); EdgeSource { e, rest: o.positions.clone(), per: o.positions.len() } }
+impl bloodshot.PatchSource for EdgeSource {
+    fn sample_vertex(source: EdgeSource, index: u64, t_ns: u64) -> bloodshot.PatchVertex {
+        let id = index / source.per; let c = source.rest[index % source.per]; let e = source.e; let gid = id / 48 + 900000
+        let life = 0.55 + 0.95 * rnd(gid * 13 + 1); let ph = e.t / life + rnd(gid * 13 + 2); let cyc = std.f32.floor(ph)
+        let born = e.t - (ph - cyc) * life; let age = mx(e.t - born - 0.17 * rnd(id * 13 + 11), 0.0); let k = gid * 13 + (cyc + 400.0).to_u64() * 7919
+        let slot = std.num.min<u64>((mx(e.t - born, 0.0) / EDGE_DT).to_u64(), EDGE_T - 1); let seg = std.num.min<u64>((rnd(k + 3) * fi(EDGE_N)).to_u64(), EDGE_N - 1)
+        let mid = e.mid[slot]; let at = e.p[slot * EDGE_N + seg]; let show = e.up[slot * EDGE_N + seg]; let out = at.sub(mid); out = v(out.x, 0.0, out.z).unit()
+        // Water bursts out where air escapes; most of the edge is quiet at any instant.
+        let burst = ss(0.02, 0.55, noise(v(fi(seg) * 0.21, born * 1.15, 3.0)) + 0.25 * noise(v(fi(seg) * 0.9, born * 3.1, 8.0)))
+        if born > e.gone {
+            // After she has gone: a boil over the place that sinks back within two seconds.
+            let a = rnd(k + 5) * 6.2832; let r = sqrt(rnd(k + 6)); at = mid.add(v(cos(a) * r * 6.0, 0.0, sin(a) * r * 6.0)); out = v(cos(a), 0.0, sin(a))
+            burst = expf(-(born - e.gone) * 1.5) * ss(0.0, 0.5, noise(v(at.x * 0.35, born * 1.4, at.z * 0.35)) + 0.2); show = burst > 0.03
+        }
+        show = show && rnd(k + 7) < burst
+        let j3 = v(j(id * 13, 21), j(id * 13, 22), j(id * 13, 23)); let force = burst * (0.35 + 0.9 * rnd(k + 9) * rnd(k + 10))
+        let v0 = out.mul(0.4 + 2.6 * force).add(v(1.1 * j(k, 14), 0.8 + 5.2 * force, 1.1 * j(k, 15))).add(j3.mul(0.55 * rnd(id * 13 + 24)))
+        let g: f32 = if rnd(gid * 13 + 12) < 0.35 { 5.0 } else { 9.8 }
+        let p = at.add(out.mul(0.15)).add(v0.mul(age)).add(v(0.0, -0.5 * g * age * age, 0.0)); show = show && p.y > -0.25
+        let r = if show { 0.052 * (0.22 + 1.35 * powf(rnd(id * 13 + 10), 3.0)) * ss(0.0, 0.07, age) * (1.0 - 0.55 * age / life) } else { 0.0002f32 }
+        let vel = v0.add(v(0.0, -g * age, 0.0)); let dir = vel.unit(); let q = c.mul(r).add(dir.mul(c.dot(dir) * mn(vel.length() * 0.0070, mn(0.10, r * 6.0))))
+        bloodshot.PatchVertex { point: if show { p.add(q) } else { mid.add(v(0.0, -400.0, 0.0)).add(q) }, normal: c.unit() }
+    }
+}

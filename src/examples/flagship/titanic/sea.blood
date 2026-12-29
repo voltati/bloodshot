@@ -1,0 +1,214 @@
+/// Moving water: the near sea patch, spray, jets and ship's poses.
+namespace bloodshot.titanic
+
+priv const PATCH_X: f32 = 240.0
+priv const PATCH_Z: f32 = 120.0
+priv const PATCH_NX: u64 = 400
+priv const PATCH_NZ: u64 = 200
+
+/// What disturbs the water in a shot.
+@derive(Copy)
+pub struct SeaState {
+    x0: f32 = 0.0                 // world corner of the patch
+    z0: f32 = -60.0
+    wake: f32 = 0.0               // bow wave and wake of a ship under way, stem at x = 0
+    churn: f32 = 0.0              // boiling water where the hull is going under
+    cx: f32 = 0.0
+    cz: f32 = 0.0
+    rx: f32 = 20.0
+    rz: f32 = 20.0
+    ring: f32 = 0.0               // spreading rings from a heavy fall
+    ring_age: f32 = 0.0
+    ring_x: f32 = 0.0
+    ring_z: f32 = 0.0
+}
+/// Height and foam cover at a world point.
+priv fn sea_at(s: SeaState, x: f32, z: f32, t: f32) -> (f32, f32) {
+    let h: f32 = 0.0; let foam: f32 = 0.0
+    let az = absf(z)
+    if s.wake > 0.0 {
+        let hull = hb(mn(mx(x / FT, 5.2), 850.0), 1.0) * FT
+        let d = az - hull
+        if x > -4.0 {
+            let bow = expf(-powf(absf(x - 9.0) / 11.0, 2.0)) * expf(-mx(d, 0.0) / 3.2)
+            h = h + 1.9 * bow
+            // Diverging crests thrown off the shoulder.
+            let c = d - (x - 6.0) * 0.30
+            let fade = expf(-mx(x, 0.0) / 120.0) * ss(-2.0, 8.0, x)
+            h = h + 0.75 * fade * expf(-c * c / 9.0) + 0.38 * fade * expf(-(c + 9.0) * (c + 9.0) / 12.0) - 0.35 * fade * expf(-(c + 4.5) * (c + 4.5) / 8.0)
+            h = h + 0.35 * sin(x * 0.085 + 0.6) * expf(-mx(d, 0.0) / 9.0) * ss(20.0, 60.0, x)
+            let n = fbm(v((x - t * 11.6) * 0.45, z * 0.75, t * 0.5), 4)
+            let edge = expf(-mx(d, 0.0) / (1.0 + 0.010 * mx(x, 0.0))) * ss(0.0, 3.0, x)
+            // Streaks drawn out aft of the bow wave.
+            let run = fbm(v((x - t * 11.6) * 0.10, z * 1.9, 3.0), 4)
+            let streak = ss(-2.0, 16.0, x) * ss(60.0, 22.0, x) * expf(-mx(d, 0.0) / 7.0) * ss(0.05, 0.42, run)
+            foam = c01((edge * 1.7 + 1.15 * fade * expf(-c * c / 5.0) + bow * 1.7 + n * 1.0 - 0.60) * 2.6)
+            foam = mx(foam, 0.75 * streak)
+            // Broken into curds and threads that are drawn out along the side, with dark water between.
+            let q = x - t * 11.6
+            let curd = fbm(v(q * 0.55 + 0.9 * n, z * 1.5, t * 0.9), 4); let thread = absf(fbm(v(q * 0.35, z * 2.6 + 0.8 * curd, t * 0.6 + 5.0), 4))
+            let torn = c01(ss(-0.22, 0.30, curd) * 0.9 + 0.8 * ss(0.10, 0.02, thread))
+            foam = foam * mix(0.10, 1.0, torn)
+            h = h + (0.34 * curd + 0.16 * fbm(v(q * 2.1, z * 2.6, t * 1.7), 3)) * (bow + 0.6 * edge)
+            h = h + 0.22 * n * (edge + fade * expf(-c * c / 20.0))
+        }
+    }
+    if s.churn > 0.0 {
+        let dx = (x - s.cx) / s.rx; let dz = (z - s.cz) / s.rz
+        let r = sqrt(dx * dx + dz * dz)
+        let m = s.churn * expf(-r * r * 1.4)
+        let n = fbm(v(x * 0.30 + 2.0 * sin(z * 0.11), z * 0.30, t * 1.1), 4)
+        let n2 = fbm(v(x * 1.1, z * 1.1 + t * 0.4, t * 1.9), 3)
+        h = h + m * (1.25 * n + 0.45 * n2 + 0.35)
+        foam = mx(foam, c01((m * 1.25 + 1.0 * n + 0.55 * n2 - 0.72) * 2.4) * ss(0.02, 0.22, m))
+        let torn = fbm(v(x * 0.75 + 1.5 * n, z * 0.75, t * 0.7), 4)
+        foam = mx(foam, 0.85 * ss(0.10, 0.02, absf(torn)) * ss(0.10, 0.45, m))
+        // Rings leaving the disturbance.
+        let far = r * s.rx
+        h = h + 0.16 * s.churn * sin(far * 0.62 - t * 2.4) * expf(-far / 46.0) * ss(0.4, 1.2, r)
+    }
+    if s.ring > 0.0 {
+        let d = sqrt((x - s.ring_x) * (x - s.ring_x) + (z - s.ring_z) * (z - s.ring_z))
+        let front = 6.5 * s.ring_age
+        let q = (d - front) / (3.0 + 0.8 * s.ring_age)
+        h = h + s.ring * 1.0 * expf(-q * q) * cos(q * 2.6) / (1.0 + 0.24 * s.ring_age)
+        // Torn water: lumps on the crest, and foam in clots and threads with dark water between.
+        let lump = fbm(v(x * 0.42, z * 0.42, t), 4); let curd = fbm(v(x * 1.35 + 1.2 * lump, z * 1.35, t * 1.4 + 7.0), 3)
+        let near = expf(-q * q)
+        let crisp = fbm(v(x * 3.4 + 0.8 * curd, z * 3.4, t * 2.1 + 3.0), 2)
+        h = h + s.ring * near * (0.42 * lump + 0.42 * curd + 0.30 * crisp)
+        let lace = mix(0.30, 1.0, ss(0.26, 0.03, absf(curd - 0.04)))
+        foam = mx(foam, s.ring * c01((1.05 * near + 1.1 * lump + 0.9 * curd + 0.7 * crisp - 0.66) * 1.9) * lace * expf(-s.ring_age * 0.30))
+        let core = expf(-d * d / (30.0 + 40.0 * s.ring_age))
+        h = h + s.ring * core * (0.4 * lump + 0.42 * curd + 0.30 * crisp)
+        foam = mx(foam, s.ring * c01((core * 1.0 + 1.0 * lump + 0.9 * curd + 0.7 * crisp - 0.60) * 1.8) * lace * expf(-s.ring_age * 0.18))
+    }
+    let ex = mn(x - s.x0, s.x0 + PATCH_X - x); let ez = mn(z - s.z0, s.z0 + PATCH_Z - z)
+    let fade = ss(0.0, 14.0, mn(ex, ez))
+    (h * fade, foam * fade)
+}
+@derive(Copy)
+pub struct SeaSource { s: SeaState, t: f32 }
+@inline priv fn patch_xy(s: SeaState, i: u64) -> (f32, f32) {
+    let ix = i % (PATCH_NX + 1); let iz = i / (PATCH_NX + 1)
+    let u = fi(ix) / fi(PATCH_NX); let q = fi(iz) / fi(PATCH_NZ)
+    if s.wake > 0.0 {
+        // Under way, the points crowd round the stem and along the side, where the water breaks.
+        let c = 2.0 * q - 1.0
+        return (s.x0 + PATCH_X * (0.25 * u + 0.75 * u * u * u), s.z0 + PATCH_Z * (0.5 + 0.5 * (0.30 * c + 0.70 * c * c * c)))
+    }
+    (s.x0 + PATCH_X * u, s.z0 + PATCH_Z * q)
+}
+impl bloodshot.PatchSource for SeaSource {
+    fn sample_vertex(source: SeaSource, index: u64, t_ns: u64) -> bloodshot.PatchVertex {
+        let p = patch_xy(source.s, index)
+        let a = sea_at(source.s, p.0, p.1, source.t).0
+        let e: f32 = 0.3
+        let dx = (sea_at(source.s, p.0 + e, p.1, source.t).0 - a) / e
+        let dz = (sea_at(source.s, p.0, p.1 + e, source.t).0 - a) / e
+        bloodshot.PatchVertex { point: v(p.0, a, p.1), normal: v(-dx, 1.0, -dz).unit() }
+    }
+}
+pub fn sea_patch_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for j in 0..=PATCH_NZ { for i in 0..=PATCH_NX {
+        let x = PATCH_X * fi(i) / fi(PATCH_NX); let z = PATCH_Z * fi(j) / fi(PATCH_NZ)
+        m.vertex(v(x, 0.0, z), v(0.0, 1.0, 0.0), x / 80.0, z / 80.0)
+    } }
+    let row = PATCH_NX + 1
+    for j in 0..PATCH_NZ { for i in 0..PATCH_NX {
+        let a = j * row + i
+        m.triangle(a, a + row, a + row + 1); m.triangle(a, a + row + 1, a + 1)
+    } }
+    move m
+}
+priv const WATER: bloodshot.V3 = bloodshot.V3 { x: 0.0045, y: 0.0085, z: 0.0110 }
+pub fn sea_paint(s: SeaState, t: f32) -> Vec<bloodshot.Paint3D> {
+    let n = (PATCH_NX + 1) * (PATCH_NZ + 1)
+    let out = Vec.with_capacity<bloodshot.Paint3D>(n)
+    for i in 0..n {
+        let p = patch_xy(s, i)
+        let f = sea_at(s, p.0, p.1, t).1
+        out.push(bloodshot.Paint3D { tint: WATER.lerp(v(0.82, 0.86, 0.88), f), source: v(p.0, 0.0, p.1), roughness_delta: 0.6 * f })
+    }
+    move out
+}
+
+/// Spray: droplets thrown from an emitter box, each looping on its own ballistic life.
+priv const DROPS: u64 = 36000
+@derive(Copy)
+pub struct Spray {
+    at: bloodshot.V3, spread: bloodshot.V3            // emitter centre and half size
+    vel: bloodshot.V3, jitter: bloodshot.V3           // launch velocity and its scatter
+    life: f32 = 1.4
+    size: f32 = 0.05
+    t: f32 = 0.0
+    g: f32 = 9.8
+    start: f32 = -100.0           // no launches before this time
+    stop: f32 = 1000.0
+    floor: f32 = -1.0e6           // drops are hidden below this height
+    copies: u64 = 1               // equal sources, each `gap` from the last
+    gap: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    clump: f32 = 0.0              // above 0, drops fly in strings torn from sheets of water
+    mist: f32 = 0.0               // share of the drops that are fine, slow and hang in the air
+    spreadout: f32 = 0.0          // sideways growth of a plume, metres each second
+}
+pub fn spray_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let o = bloodshot.Mesh3D.octahedron(1.0)
+    for i in 0..DROPS { m.push_mesh(o, bloodshot.Transform3D.at(v(fi(i) * 0.01, 0.0, 0.0))) }
+    move m
+}
+@inline priv fn j(q: u64, n: u64) -> f32 { rnd(q + n) * 2.0 - 1.0 }
+pub struct SpraySource { s: Spray, rest: Vec<bloodshot.V3>, per: u64 }
+pub fn spray_source(s: Spray) -> SpraySource {
+    let o = bloodshot.Mesh3D.octahedron(1.0)
+    SpraySource { s, rest: o.positions.clone(), per: o.positions.len() }
+}
+impl bloodshot.PatchSource for SpraySource {
+    fn sample_vertex(source: SpraySource, index: u64, t_ns: u64) -> bloodshot.PatchVertex {
+        let s = source.s
+        let id = index / source.per; let c = source.rest[index % source.per]
+        // A string of 40 drops shares one launch; each drop leaves a little later than the last.
+        let lump = s.clump > 0.0; let gid = if lump { id / 40 + 500000 } else { id }
+        let life = s.life * (0.55 + 0.9 * rnd(gid * 13 + 1))
+        let ph = s.t / life + rnd(gid * 13 + 2)
+        let cyc = std.f32.floor(ph); let age = if lump { mx((ph - cyc) * life - 0.20 * rnd(id * 13 + 11), 0.0) } else { (ph - cyc) * life }
+        let born = s.t - (ph - cyc) * life
+        let k = gid * 13 + (cyc + 400.0).to_u64() * 7919
+        let p0 = s.at.add(s.gap.mul(fi(id % s.copies))).add(v(s.spread.x * j(k, 3), s.spread.y * j(k, 4), s.spread.z * j(k, 5)))
+        let v0 = s.vel.mul(0.7 + 0.5 * rnd(k + 9)).add(v(s.jitter.x * j(k, 6), s.jitter.y * j(k, 7), s.jitter.z * j(k, 8))).add(if lump { v(j(id * 13, 21), j(id * 13, 22), j(id * 13, 23)).mul(0.55 * s.clump * rnd(id * 13 + 24)) } else { v(0.0, 0.0, 0.0) })
+        let fine = s.mist > 0.0 && rnd(gid * 13 + 12) < s.mist
+        let puff = if fine { s.spreadout * age + 1.6 * age } else { s.spreadout * age }
+        let g = if fine { s.g * 0.42 } else { s.g }
+        let p = p0.add(v0.mul(if fine { 0.72 * age } else { age })).add(v(puff * noise(v(fi(id % 97), age * 1.3, 2.0)), -0.5 * g * age * age, puff * noise(v(fi(id % 89), age * 1.3, 7.0))))
+        let show = born > s.start && born < s.stop && p.y > s.floor
+        let r = if show { s.size * (if fine { 0.55 } else { 1.0 }) * (0.25 + 1.3 * powf(rnd(id * 13 + 10), 2.5)) * ss(0.0, 0.08, age) * (1.0 - 0.6 * age / life) + 0.0002 } else { 0.0002 }
+        // Stretch each drop by the way it covers while the shutter is open.
+        let vel = v0.add(v(0.0, -s.g * age, 0.0)); let dir = vel.unit()
+        let q = c.mul(r * 0.75).add(dir.mul(c.dot(dir) * mn(vel.length() * 0.0104, mn(0.22, r * 22.0))))
+        bloodshot.PatchVertex { point: if show { p.add(q) } else { s.at.add(v(0.0, -400.0, 0.0)).add(q) }, normal: c.unit() }
+    }
+}
+
+/// A rigid ship pose. Angles in degrees: trim + is bow down, list + is starboard down.
+@derive(Copy)
+pub struct Pose { trim: f32, list: f32, sink: f32, pivot: f32 = 480.0, yaw: f32 = 0.0, dx: f32 = 0.0, dz: f32 = 0.0 }
+pub fn Pose.xf(p: Pose) -> bloodshot.Transform3D {
+    let c = v(p.pivot * FT, 0.0, 0.0)
+    let r = bloodshot.Transform3D {}.rotated_about(v(1.0, 0.0, 0.0), -p.list * PI / 180.0)
+    let q = r.rotated_about(v(0.0, 0.0, 1.0), p.trim * PI / 180.0)
+    let y = if p.yaw != 0.0 { q.rotated_about(v(0.0, 1.0, 0.0), p.yaw * PI / 180.0) } else { q }
+    let o = c.add(v(p.dx, -p.sink * FT, p.dz)).sub(y.vector(c))
+    bloodshot.Transform3D { origin: o, ..y }
+}
+/// Ship's clock in minutes after 11:00 p.m. Values from docs/research.md; sinkage is
+/// fitted so that the decks reach the water when witnesses saw them do so.
+pub fn intact(m: f32) -> Pose {
+    Pose {
+        trim: keys(m, [(40.0, -0.2), (50.0, 0.6), (55.0, 0.8), (70.0, 1.8), (85.0, 2.5), (100.0, 2.9), (115.0, 3.1), (125.0, 3.25), (140.0, 3.6), (155.0, 4.2), (165.0, 4.8), (170.0, 5.1), (180.0, 6.0), (185.0, 7.0), (190.0, 8.0), (195.0, 10.0), (196.0, 12.0), (197.0, 14.5)])
+        list: keys(m, [(40.0, -2.0), (50.0, 5.0), (55.0, 5.0), (70.0, 4.5), (85.0, 4.0), (100.0, 3.5), (115.0, 3.0), (125.0, 2.0), (140.0, 0.0), (155.0, -4.0), (170.0, -10.0), (190.0, -10.0), (195.0, -9.0), (196.0, -6.0), (197.0, -6.0)])
+        // Set so that the well deck floods at 1:50 while the port propeller is only half clear.
+        sink: keys(m, [(40.0, 0.0), (50.0, 2.0), (55.0, 2.8), (70.0, 6.5), (85.0, 9.5), (100.0, 11.0), (115.0, 11.5), (140.0, 12.0), (155.0, 10.2), (168.0, 6.5), (180.0, 6.5), (185.0, 6.5), (190.0, 7.5), (195.0, 8.0), (197.0, 12.0)])
+    }
+}

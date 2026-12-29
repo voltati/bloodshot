@@ -1,0 +1,141 @@
+/// Fittings of the forecastle and the forward well deck, in ship feet. Hatches 1 to 3, two Stothert and Pitt cranes,
+/// winches, capstans, stairs, breakwater, ribbed bulwarks and the foremast derrick. Lower walls and crane bases were
+/// rust red, upper work white, hatch covers canvas, winches black and capstan tops brass.
+namespace bloodshot.titanic
+
+/// A thin plate seen from both sides.
+priv fn plate(mut sh: Ship, k: u64, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3, d: bloodshot.V3) {
+    let id = slot(k, a.x); let p = w(a.x, a.y, a.z); let q = w(b.x, b.y, b.z); let r = w(c.x, c.y, c.z); let s = w(d.x, d.y, d.z)
+    let m = q.sub(p).length(); let n = s.sub(p).length()
+    face(mut sh.m[id], p, q, r, s, uv(0.0, 0.0), uv(m, 0.0), uv(m, n), uv(0.0, n))
+    face(mut sh.m[id], s, r, q, p, uv(0.0, n), uv(m, n), uv(m, 0.0), uv(0.0, 0.0))
+}
+priv fn block(mut sh: Ship, k: u64, x: f32, y: f32, z: f32, lx: f32, ly: f32, lz: f32) { bx(mut sh, k, Bx { x0: x - lx * 0.5, x1: x + lx * 0.5, y0: y, y1: y + ly, z0: z - lz * 0.5, z1: z + lz * 0.5 }) }
+/// Coaming with ribs, a flat bar round the top and cleats.
+priv fn coaming(mut sh: Ship, x0: f32, x1: f32, hz: f32, y: f32, h: f32) {
+    bx(mut sh, K_RUST, Bx { x0, x1, y0: y, y1: y + h, z0: -hz, z1: hz })
+    bx(mut sh, K_RUST, Bx { x0: x0 - 0.35, x1: x1 + 0.35, y0: y + h * 0.62, y1: y + h * 0.62 + 0.12, z0: -hz - 0.35, z1: hz + 0.35 })
+    let n = ((x1 - x0) / 2.4).to_u64(); let nz = (hz * 2.0 / 2.4).to_u64()
+    for i in 0..=n { for s in [1.0f32, -1.0] { block(mut sh, K_RUST, mix(x0 + 0.1, x1 - 0.1, fi(i) / fi(n)), y, s * (hz + 0.16), 0.12, h * 0.62, 0.32) } }
+    for i in 0..=nz { for q in [x0 - 0.16, x1 + 0.16] { block(mut sh, K_RUST, q, y, mix(-hz + 0.1, hz - 0.1, fi(i) / fi(nz)), 0.32, h * 0.62, 0.12) } }
+}
+priv fn canvas_at(xc: f32, hx: f32, hz: f32, top: f32, seed: f32, a: f32, b: f32) -> bloodshot.V3 {
+    let za = a * (hz + 1.7); let xb = b * (hx + 1.7); let ez = hz + 0.18; let ex = hx + 0.18
+    let dz = mx(absf(za) - ez, 0.0); let dx = mx(absf(xb) - ex, 0.0); let drop = mx(dz, dx)
+    let z = mn(mx(za, -ez), ez); let x = mn(mx(xb, -ex), ex); let k = 1.0 - (z / hz) * (z / hz) * 0.9
+    let crease = 0.16 * noise(v(x * 0.45, z * 0.7, seed)) + 0.07 * noise(v(x * 1.5, z * 1.3, seed + 4.0)) + 0.05 * absf(sin(z * 1.3))
+    let out = 0.20 * absf(noise(v((x + z) * 1.4, drop * 0.7, seed + 9.0))) * c01(drop * 2.0)
+    w(xc + x + (if dx > 0.0 { if x > 0.0 { out } else { -out } } else { 0.0 }), top + 0.45 * k + crease * (1.0 - c01(drop)) - drop, z + (if dz > 0.0 { if z > 0.0 { out } else { -out } } else { 0.0 }))
+}
+/// Canvas over boards, tucked down the sides and lashed.
+priv fn canvas_hatch(mut sh: Ship, x0: f32, x1: f32, hz: f32, y: f32, h: f32, seed: f32) {
+    coaming(mut sh, x0, x1, hz, y, h)
+    let xc = (x0 + x1) * 0.5; let hx = (x1 - x0) * 0.5; let top = y + h
+    grid(mut sh.m[slot(K_CLOTH, xc)], 54, 54, hz * 2.0 * FT, hx * 2.0 * FT, { a, b => canvas_at(xc, hx, hz, top, seed, a * 2.0 - 1.0, b * 2.0 - 1.0) })
+    // Lashings from cleat to cleat.
+    for i in 0u64..4 { let x = mix(x0 + 1.6, x1 - 1.6, fi(i) / 3.0)
+        for j in 0u64..12 { let za = mix(-hz - 0.3, hz + 0.3, fi(j) / 12.0); let zb = mix(-hz - 0.3, hz + 0.3, fi(j + 1) / 12.0); let ya = top + 0.62 - 0.40 * (za / hz) * (za / hz); let yb = top + 0.62 - 0.40 * (zb / hz) * (zb / hz)
+            tube(mut sh, K_ROPE, v(x, ya, za), v(x, yb, zb), 0.055, 0.055, 5) }
+        for s in [1.0f32, -1.0] { tube(mut sh, K_ROPE, v(x, top + 0.18, s * (hz + 0.32)), v(x + 0.15, y + h * 0.55, s * (hz + 0.42)), 0.055, 0.055, 5); block(mut sh, K_IRON, x + 0.15, y + h * 0.45, s * (hz + 0.38), 0.55, 0.12, 0.18) } }
+}
+/// Hatch 1: a curved steel cover with ports in its after end.
+priv fn steel_hatch(mut sh: Ship, x0: f32, x1: f32, hz: f32, y: f32, h: f32) {
+    coaming(mut sh, x0, x1, hz, y, h); let id = slot(K_WHITE, x0); let up = 2.0f32
+    grid(mut sh.m[id], 22, 4, hz * 2.2 * FT, (x1 - x0) * FT, { a, b => let q = a * 2.0 - 1.0; w(mix(x0 - 0.3, x1 + 0.3, b), y + h + up * (1.0 - q * q), q * (hz + 0.3)) })
+    for i in 0u64..12 { let a = fi(i) / 6.0 - 1.0; let b = fi(i + 1) / 6.0 - 1.0
+        for x in [x0 - 0.25, x1 + 0.25] { plate(mut sh, K_WHITE, v(x, y + h, a * hz), v(x, y + h, b * hz), v(x, y + h + up * (1.0 - b * b), b * hz), v(x, y + h + up * (1.0 - a * a), a * hz)) } }
+    for i in 0u64..4 { let x = mix(x0, x1, (fi(i) + 0.5) / 4.0); for j in 0u64..14 { let a = fi(j) / 7.0 - 1.0; let b = fi(j + 1) / 7.0 - 1.0; tube(mut sh, K_WHITE, v(x, y + h + up * (1.0 - a * a) + 0.05, a * hz), v(x, y + h + up * (1.0 - b * b) + 0.05, b * hz), 0.09, 0.09, 5) } }
+    for i in 0u64..4 { let z = -3.9 + fi(i) * 2.6; tube(mut sh, K_BRONZE, v(x1 + 0.2, y + h * 0.55, z), v(x1 + 0.55, y + h * 0.55, z), 0.62, 0.55, 16); tube(mut sh, K_GLASS, v(x1 + 0.3, y + h * 0.55, z), v(x1 + 0.58, y + h * 0.55, z), 0.42, 0.42, 14) }
+}
+priv fn stair(mut sh: Ship, x0: f32, y0: f32, x1: f32, y1: f32, z: f32, wide: f32) {
+    for s in [1.0f32, -1.0] { let q = z + s * wide * 0.5
+        plate(mut sh, K_IRON, v(x0, y0, q), v(x1, y1 - 0.9, q), v(x1, y1, q), v(x0 + 0.6, y0 + 0.9, q)); plate(mut sh, K_IRON, v(x0, y0, q + 0.06), v(x1, y1 - 0.9, q + 0.06), v(x1, y1, q + 0.06), v(x0 + 0.6, y0 + 0.9, q + 0.06))
+        for i in 0u64..4 { let a = fi(i) / 3.0; let x = mix(x0, x1, a); let y = mix(y0 + 0.5, y1, a); tube(mut sh, K_WHITE, v(x, y, q), v(x, y + 3.1, q), 0.075, 0.075, 6) }
+        for g in [1.6f32, 3.1] { tube(mut sh, if g > 2.0 { K_MAST } else { K_WHITE }, v(x0, y0 + 0.5 + g, q), v(x1, y1 + g, q), if g > 2.0 { 0.12 } else { 0.05 }, if g > 2.0 { 0.12 } else { 0.05 }, 7) } }
+    for i in 1u64..12 { let a = fi(i) / 12.0; block(mut sh, K_MAST, mix(x0, x1, a), mix(y0, y1, a) - 0.1, z, 0.75, 0.13, wide - 0.1) }
+}
+priv fn jib_at(x: f32, y: f32, z: f32, a: f32, up: f32, side: f32) -> bloodshot.V3 {
+    v(x - 1.3 - 26.0 * a, y + mix(5.2, 9.6, a) + up * mix(1.35, 0.45, a) * (if a < 0.12 { a / 0.12 } else { 1.0f32 }), z + side * mix(1.05, 0.38, a))
+}
+/// Electric crane with its jib laid forward on a trestle, as it was at sea.
+priv fn sea_crane(mut sh: Ship, x: f32, y: f32, z: f32) {
+    tube(mut sh, K_RUST, v(x, y, z), v(x, y + 0.35, z), 2.9, 2.9, 28); tube(mut sh, K_RUST, v(x, y + 0.35, z), v(x, y + 3.2, z), 2.2, 1.75, 28)
+    for i in 0u64..14 { let a = fi(i) * PI / 7.0; tube(mut sh, K_IRON, v(x + 2.55 * cos(a), y + 0.35, z + 2.55 * sin(a)), v(x + 2.55 * cos(a), y + 0.55, z + 2.55 * sin(a)), 0.13, 0.13, 6) }
+    tube(mut sh, K_IRON, v(x, y + 3.2, z), v(x, y + 3.55, z), 3.1, 3.1, 30); tube(mut sh, K_WHITE, v(x, y + 3.55, z), v(x, y + 12.5, z), 1.35, 0.85, 22); tube(mut sh, K_WHITE, v(x, y + 12.5, z), v(x, y + 12.9, z), 1.15, 0.9, 18)
+    // Motor, drum and the driver's stand.
+    block(mut sh, K_WHITE, x + 1.9, y + 3.55, z, 1.9, 2.7, 2.6); block(mut sh, K_IRON, x + 1.9, y + 6.25, z, 2.1, 0.12, 2.8); tube(mut sh, K_IRON, v(x - 1.6, y + 4.9, z - 1.15), v(x - 1.6, y + 4.9, z + 1.15), 0.62, 0.62, 18); tube(mut sh, K_IRON, v(x - 1.6, y + 4.9, z + 1.15), v(x - 1.6, y + 4.9, z + 1.35), 1.0, 1.0, 22)
+    for i in 0u64..9 { let a = -0.9 + fi(i) * 0.6; let b = a + 0.6; let p = v(x + 2.95 * cos(a), y + 3.55, z + 2.95 * sin(a)); let q = v(x + 2.95 * cos(b), y + 3.55, z + 2.95 * sin(b)); tube(mut sh, K_WHITE, p, v(p.x, p.y + 3.2, p.z), 0.06, 0.06, 5)
+        if i < 8 { for g in [1.6f32, 3.2] { tube(mut sh, K_WHITE, v(p.x, p.y + g, p.z), v(q.x, q.y + g, q.z), 0.05, 0.05, 5) } } }
+    // Lattice jib.
+    for i in 0u64..15 { let a = fi(i) / 15.0; let b = fi(i + 1) / 15.0
+        for s in [1.0f32, -1.0] { for g in [0.0f32, 1.0] { tube(mut sh, K_WHITE, jib_at(x, y, z, a, g, s), jib_at(x, y, z, b, g, s), 0.13, 0.13, 5) }
+            tube(mut sh, K_WHITE, if i % 2 == 0 { jib_at(x, y, z, a, 0.0, s) } else { jib_at(x, y, z, a, 1.0, s) }, if i % 2 == 0 { jib_at(x, y, z, b, 1.0, s) } else { jib_at(x, y, z, b, 0.0, s) }, 0.065, 0.065, 4); tube(mut sh, K_WHITE, jib_at(x, y, z, b, 0.0, s), jib_at(x, y, z, b, 1.0, s), 0.055, 0.055, 4) }
+        for g in [0.0f32, 1.0] { tube(mut sh, K_WHITE, jib_at(x, y, z, b, g, -1.0), jib_at(x, y, z, b, g, 1.0), 0.06, 0.06, 4) }; tube(mut sh, K_WHITE, jib_at(x, y, z, a, 1.0, if i % 2 == 0 { 1.0 } else { -1.0 }), jib_at(x, y, z, b, 1.0, if i % 2 == 0 { -1.0 } else { 1.0 }), 0.045, 0.045, 4) }
+    let tip = jib_at(x, y, z, 1.0, 0.5, 0.0)
+    tube(mut sh, K_IRON, v(tip.x, tip.y, tip.z - 0.22), v(tip.x, tip.y, tip.z + 0.22), 0.85, 0.85, 20)
+    for s in [1.0f32, -1.0] { tube(mut sh, K_IRON, v(x, y + 12.6, z + s * 0.7), v(tip.x, tip.y + 0.4, tip.z + s * 0.36), 0.075, 0.075, 5); tube(mut sh, K_WHITE, v(x + 2.6, y + 6.2, z + s * 1.1), v(x + 0.1, y + 12.4, z + s * 0.6), 0.14, 0.14, 6) }
+    tube(mut sh, K_ROPE, v(x - 1.6, y + 5.5, z), v(tip.x, tip.y + 0.85, tip.z), 0.05, 0.05, 5); tube(mut sh, K_ROPE, v(tip.x - 0.8, tip.y, tip.z), v(tip.x - 0.8, tip.y - 3.6, tip.z), 0.05, 0.05, 5)
+    tube(mut sh, K_IRON, v(tip.x - 0.8, tip.y - 4.6, tip.z), v(tip.x - 0.8, tip.y - 3.6, tip.z), 0.20, 0.34, 10); tube(mut sh, K_ROPE, v(tip.x - 0.8, tip.y - 4.6, tip.z), v(tip.x + 1.6, y + 0.2, tip.z + 0.6), 0.05, 0.05, 5)
+    // Three braced legs under the jib.
+    let r = jib_at(x, y, z, 0.80, 0.0, 0.0); for q in [(-2.4f32, 1.6f32), (-2.4, -1.6), (2.4, 0.0)] { tube(mut sh, K_WHITE, v(r.x + q.0, y, r.z + q.1), v(r.x + q.0 * 0.12, r.y - 0.2, r.z + q.1 * 0.5), 0.17, 0.14, 8); block(mut sh, K_IRON, r.x + q.0, y, r.z + q.1, 0.8, 0.12, 0.8) }
+    block(mut sh, K_MAST, r.x, r.y - 0.35, r.z, 0.7, 0.3, 2.6); for g in [0.35f32, 0.68] { tube(mut sh, K_WHITE, v(r.x - 2.4 * (1.0 - 0.88 * g), mix(y, r.y, g), r.z - 1.6 * (1.0 - 0.5 * g)), v(r.x - 2.4 * (1.0 - 0.88 * g), mix(y, r.y, g), r.z + 1.6 * (1.0 - 0.5 * g)), 0.07, 0.07, 5) }
+}
+priv fn winch(mut sh: Ship, x: f32, y: f32, z: f32) {
+    block(mut sh, K_IRON, x, y, z, 5.4, 0.35, 5.0)
+    for s in [1.0f32, -1.0] { plate(mut sh, K_IRON, v(x - 2.2, y + 0.35, z + s * 1.9), v(x + 2.2, y + 0.35, z + s * 1.9), v(x + 0.8, y + 3.5, z + s * 1.9), v(x - 0.8, y + 3.5, z + s * 1.9)); block(mut sh, K_IRON, x, y + 3.1, z + s * 1.9, 1.5, 0.55, 0.45)
+        tube(mut sh, K_IRON, v(x, y + 3.0, z + s * 2.0), v(x, y + 3.0, z + s * 2.75), 0.55, 0.42, 16); tube(mut sh, K_IRON, v(x, y + 3.0, z + s * 2.75), v(x, y + 3.0, z + s * 3.3), 0.42, 0.72, 16); tube(mut sh, K_IRON, v(x, y + 3.0, z + s * 1.25), v(x, y + 3.0, z + s * 1.4), 1.25, 1.25, 24) }
+    tube(mut sh, K_ROPE, v(x, y + 3.0, z - 1.2), v(x, y + 3.0, z + 1.2), 0.85, 0.85, 22); tube(mut sh, K_IRON, v(x + 1.7, y + 1.3, z - 1.75), v(x + 1.7, y + 1.3, z + 1.1), 0.85, 0.85, 18); tube(mut sh, K_IRON, v(x + 1.7, y + 1.3, z + 1.35), v(x + 1.7, y + 1.3, z + 1.55), 0.55, 0.55, 18)
+    tube(mut sh, K_IRON, v(x - 2.3, y + 0.35, z + 1.0), v(x - 2.3, y + 3.8, z + 1.0), 0.13, 0.13, 7); tube(mut sh, K_BRONZE, v(x - 2.3, y + 3.8, z + 0.55), v(x - 2.3, y + 3.8, z + 1.45), 0.09, 0.09, 7)
+}
+priv fn mushroom(mut sh: Ship, x: f32, y: f32, z: f32, h: f32, r: f32) {
+    tube(mut sh, K_WHITE, v(x, y, z), v(x, y + 0.2, z), r * 1.5, r * 1.5, 18); tube(mut sh, K_WHITE, v(x, y, z), v(x, y + h, z), r, r, 18)
+    tube(mut sh, K_WHITE, v(x, y + h - 0.25, z), v(x, y + h + 0.1, z), r * 1.95, r * 1.9, 22); tube(mut sh, K_WHITE, v(x, y + h + 0.1, z), v(x, y + h + 0.6, z), r * 1.9, r * 0.5, 22)
+}
+priv fn capstan(mut sh: Ship, x: f32, y: f32, z: f32, k: f32) {
+    let p: [(f32, f32); 7] = [(0.0f32, 2.3f32), (0.35, 2.2), (0.6, 1.45), (1.9, 1.05), (3.1, 1.45), (3.4, 1.75), (3.75, 1.75)]
+    for i in 0u64..6 { tube(mut sh, K_IRON, v(x, y + p[i].0 * k, z), v(x, y + p[i + 1].0 * k, z), p[i].1 * k, p[i + 1].1 * k, 24) }
+    for i in 0u64..8 { let a = fi(i) * PI / 4.0; tube(mut sh, K_IRON, v(x + 1.5 * k * cos(a), y + 0.6 * k, z + 1.5 * k * sin(a)), v(x + 1.14 * k * cos(a), y + 1.9 * k, z + 1.14 * k * sin(a)), 0.14 * k, 0.14 * k, 6); tube(mut sh, K_IRON, v(x + 1.14 * k * cos(a), y + 1.9 * k, z + 1.14 * k * sin(a)), v(x + 1.48 * k * cos(a), y + 3.1 * k, z + 1.48 * k * sin(a)), 0.14 * k, 0.14 * k, 6) }
+    tube(mut sh, K_BRONZE, v(x, y + 3.75 * k, z), v(x, y + 4.0 * k, z), 1.6 * k, 1.1 * k, 24)
+}
+priv fn coil(mut sh: Ship, x: f32, y: f32, z: f32, r: f32) {
+    for j in 0u64..5 { for i in 0u64..18 { let a = fi(i) * PI / 9.0; let b = fi(i + 1) * PI / 9.0; let q = r * (1.0 + 0.06 * (rnd(j * 7 + 3) - 0.5)); let h = y + 0.13 + 0.23 * fi(j); tube(mut sh, K_LINE, v(x + q * cos(a), h, z + q * sin(a)), v(x + q * cos(b), h + 0.01, z + q * sin(b)), 0.125, 0.125, 6) } }
+}
+@inline priv fn side_z(s: f32, x: f32, y: f32) -> f32 { s * (hb(x, y) - 0.30) }
+priv fn build_foredeck(mut sh: Ship) {
+    let hi: f32 = 39.4; let lo: f32 = 30.5
+    steel_hatch(mut sh, 54.0, 70.0, 7.4, hi, 3.0)
+    canvas_hatch(mut sh, 134.5, 148.5, 8.6, lo, 3.4, 2.0); canvas_hatch(mut sh, 157.5, 174.5, 8.6, lo, 3.4, 11.0)
+    for s in [1.0f32, -1.0] {
+        sea_crane(mut sh, 174.0, lo, s * 26.0); winch(mut sh, 181.5, lo, s * 13.0); winch(mut sh, 111.0, hi, s * 10.0)
+        stair(mut sh, 136.6, lo, 127.9, hi, s * 13.6, 3.2)
+        capstan(mut sh, 48.0, hi, s * 7.0, 1.15); capstan(mut sh, 86.0, hi, s * 15.0, 0.85); capstan(mut sh, 36.0, hi, s * 13.0, 0.8)
+        for q in [(152.5f32, 19.0f32, 3.0f32, 0.55f32), (155.5, 33.5, 2.4, 0.42), (165.0, 33.0, 3.4, 0.62), (181.0, 34.5, 2.6, 0.5), (150.0, 35.0, 2.1, 0.36)] { mushroom(mut sh, q.0, lo, s * q.1, q.2, q.3) }
+        for q in [(98.0f32, 17.0f32, 3.2f32, 0.6f32), (78.0, 12.0, 2.6, 0.5), (119.0, 22.0, 3.0, 0.55), (92.0, 6.0, 2.2, 0.4)] { mushroom(mut sh, q.0, hi, s * q.1, q.2, q.3) }
+        coil(mut sh, 104.0, hi, s * 24.5, 1.5); coil(mut sh, 90.0, hi, s * 22.5, 1.3); coil(mut sh, 143.0, lo, s * 31.0, 1.4)
+        // Breakwater: a shallow V that throws the sea off the deck, stayed on its after side.
+        for i in 0u64..12 { let a = fi(i) / 12.0; let b = fi(i + 1) / 12.0; let p = v(74.0 + 9.0 * a, hi, s * 28.0 * a); let q = v(74.0 + 9.0 * b, hi, s * 28.0 * b); let hp = 3.6 - 1.3 * a * a; let hq = 3.6 - 1.3 * b * b
+            plate(mut sh, K_WHITE, p, q, v(q.x - 0.7, hi + hq, q.z), v(p.x - 0.7, hi + hp, p.z)); tube(mut sh, K_WHITE, v(p.x - 0.7, hi + hp, p.z), v(q.x - 0.7, hi + hq, q.z), 0.16, 0.16, 7)
+            plate(mut sh, K_IRON, v(q.x, hi, q.z), v(q.x + 2.0, hi, q.z), v(q.x - 0.5, hi + hq * 0.9, q.z), v(q.x - 0.6, hi + hq * 0.9, q.z)) }
+        // Bulwark: ribbed inside, rust red below and white above, with a teak rail.
+        for i in 0u64..18 { let x = 127.6 + fi(i) * 3.0; let q = x + 3.0
+            plate(mut sh, K_RUST, v(x, lo, side_z(s, x, lo)), v(q, lo, side_z(s, q, lo)), v(q, lo + 1.9, side_z(s, q, lo + 1.9)), v(x, lo + 1.9, side_z(s, x, lo + 1.9))); block(mut sh, K_IRON, x + 1.5, lo, side_z(s, x + 1.5, lo) - s * 0.5, 3.0, 0.22, 1.0)
+            if i > 0 { plate(mut sh, K_WHITE, v(x, lo, side_z(s, x, lo)), v(x, lo, side_z(s, x, lo) - s * 1.5), v(x, 34.2, side_z(s, x, 34.2) - s * 0.25), v(x, 34.2, side_z(s, x, 34.2))); plate(mut sh, K_RUST, v(x + 0.03, lo, side_z(s, x, lo)), v(x + 0.03, lo, side_z(s, x, lo) - s * 1.51), v(x + 0.03, lo + 1.9, side_z(s, x, lo) - s * 0.88), v(x + 0.03, lo + 1.9, side_z(s, x, lo))) }
+            tube(mut sh, K_MAST, v(x, 34.45, side_z(s, x, 34.2)), v(q, 34.45, side_z(s, q, 34.2)), 0.26, 0.26, 8) }
+        // Rail along the edge of the forecastle, open at the stairs.
+        rail(mut sh, v(126.5, hi, s * 0.0), v(126.5, hi, s * 11.7)); rail(mut sh, v(126.5, hi, s * 15.5), v(126.5, hi, s * (hb(126.5, 38.0) - 0.6)))
+        // Ports in the bulkhead under the forecastle.
+        for p in [4.2f32, 21.0, 29.0] { tube(mut sh, K_WHITE, v(127.3, 36.2, s * p), v(127.75, 36.2, s * p), 0.95, 0.85, 20); tube(mut sh, K_BRONZE, v(127.4, 36.2, s * p), v(127.80, 36.2, s * p), 0.72, 0.70, 20); tube(mut sh, if p > 25.0 || (p < 5.0 && s > 0.0) { K_GLASS } else { K_DIM }, v(127.5, 36.2, s * p), v(127.84, 36.2, s * p), 0.56, 0.56, 18) }
+    }
+    winch(mut sh, 100.0, hi, 0.0)
+    // The bulkhead itself: red below, a waist bar, ribs and a deck edge.
+    let zz = hb(127.0, 38.0) - 0.4
+    bx(mut sh, K_RUST, Bx { x0: 127.28, x1: 127.36, y0: lo, y1: lo + 3.6, z0: -zz, z1: zz }); bx(mut sh, K_WHITE, Bx { x0: 127.3, x1: 127.62, y0: lo + 3.6, y1: lo + 3.78, z0: -zz, z1: zz }); bx(mut sh, K_WHITE, Bx { x0: 126.7, x1: 127.75, y0: hi - 0.55, y1: hi + 0.06, z0: -zz, z1: zz })
+    for i in 0u64..21 { let z = -zz + 0.6 + (2.0 * zz - 1.2) * fi(i) / 20.0; bx(mut sh, K_WHITE, Bx { x0: 127.3, x1: 127.78, y0: lo + 3.6, y1: hi - 0.5, z0: z - 0.06, z1: z + 0.06 }); bx(mut sh, K_RUST, Bx { x0: 127.3, x1: 127.78, y0: lo, y1: lo + 3.6, z0: z - 0.06, z1: z + 0.06 }) }
+    // Foremast: ladder to the lookouts on the starboard side, and the derrick stowed against its after side.
+    let m0 = v(118.0, 39.5, 0.0); let m1 = v(146.0, 195.0, 0.0)
+    for s in [1.0f32, -1.0] { tube(mut sh, K_IRON, m0.lerp(m1, 0.01).add(v(s * 0.6, 0.0, -1.75)), m0.lerp(m1, 0.32).add(v(s * 0.6, 0.0, -1.45)), 0.07, 0.07, 5) }
+    for i in 0u64..48 { let p = m0.lerp(m1, 0.01 + 0.31 * fi(i) / 47.0); let z = mix(-1.75, -1.45, fi(i) / 47.0); tube(mut sh, K_IRON, v(p.x - 0.6, p.y, z), v(p.x + 0.6, p.y, z), 0.05, 0.05, 5) }
+    tube(mut sh, K_MAST, v(121.4, 43.5, 0.0), m0.lerp(m1, 0.30).add(v(2.4, 0.0, 0.0)), 0.55, 0.85, 18); tube(mut sh, K_MAST, m0.lerp(m1, 0.30).add(v(2.4, 0.0, 0.0)), m0.lerp(m1, 0.44).add(v(1.9, 0.0, 0.0)), 0.85, 0.5, 18)
+    block(mut sh, K_IRON, 120.6, 42.6, 0.0, 2.6, 0.9, 1.3); for h in [0.12f32, 0.26, 0.40] { let p = m0.lerp(m1, h); tube(mut sh, K_IRON, v(p.x + 0.9, p.y, -0.9), v(p.x + 3.2, p.y, -0.9), 0.09, 0.09, 5); tube(mut sh, K_IRON, v(p.x + 0.9, p.y, 0.9), v(p.x + 3.2, p.y, 0.9), 0.09, 0.09, 5) }
+    tube(mut sh, K_RUST, v(118.0, hi, 0.0), v(118.1, hi + 0.7, 0.0), 2.3, 1.7, 28)
+}

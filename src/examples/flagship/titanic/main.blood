@@ -1,0 +1,66 @@
+/// Titanic, 14 to 15 April 1912. Six outdoor shots from a reconstruction of the sinking.
+/// Times are ship's time. How to build it: docs/titanic.md.
+namespace bloodshot.titanic
+
+priv const FPS: u32 = 24u32
+/// Shot lengths in seconds.
+priv const LEN: [f32; 6] = [10.0, 6.5, 7.0, 8.0, 9.0, 9.0]
+priv const SHOTS: u64 = 6
+
+priv fn shot_start(i: u64) -> f32 { let a: f32 = 0.0; for k in 0..i { a = a + LEN[k] }; a }
+priv fn total() -> f32 { shot_start(SHOTS) }
+priv fn shot_at(t: f32) -> (u64, f32) {
+    let a: f32 = 0.0
+    for i in 0..SHOTS { if t < a + LEN[i] - 0.0005 { return (i, t - a) }; a = a + LEN[i] }
+    (SHOTS - 1, LEN[SHOTS - 1])
+}
+
+impl bloodshot.Painter for Film {
+    fn draw(r: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("film", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let t = bloodshot.secs(sample.t_ns)
+            let at = shot_at(t)
+            view(r, mut stage.scene3d, at.0, at.1, stage.shutter_s)
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.02, bloom_threshold: 0.9, bloom_intensity: 0.12, star_intensity: 0.0, bloom_radius_px: 22.0, halation_intensity: 0.05, vignette: 0.20
+                grain: 0.003, grain_size_px: 1.6, grain_seed: (sample.t_ns / 41666667u64 % 100000u64 + 1u64).to_u32()
+            })
+        }
+    }
+}
+
+priv fn build(spp: u32) -> bloodshot.Scene<Film> needs { std.sys.Fs, std.tasks.Tasks } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let k = load_skins(mut g)?
+    let o = build_outside(mut g, k)?
+    let seq = bloodshot.Seq.new()
+    let cuts: Vec<u64> = []
+    for i in 0..SHOTS {
+        let at = (shot_start(i) * 1000.0 + 0.5).to_u64()
+        seq.seek(bloodshot.ms(at))
+        let _ = seq.beat("shot$i")
+        if i > 0 { cuts.push(bloodshot.ms(at)) }
+    }
+    let end = bloodshot.ms((total() * 1000.0 + 0.5).to_u64())
+    seq.seek(end)
+    bloodshot.Scene<Film> {
+        title: "Titanic", duration_ns: end, rig: Film { k: move k, o: move o, spp }, geometry: move g
+        spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(FPS), deep: true, ..bloodshot.CanvasSpec.hd1080p60() }
+        tl: seq.compile_timeline()?, audio: [], cuts: move cuts
+    }
+}
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            let spp = params.float(bloodshot.FloatParam { name: "spp", domain: .Look, initial: 32.0, min: 1.0, max: 512.0, help: "Samples per pixel" })?.to_u32()
+            match params.finish()? {
+                .Some(opts) => bloodshot.run_scene_cli(build(spp)?, opts)
+                .None => 0u8
+            }
+        } catch {
+            e => { std.sys.Stdio.eprintln("Titanic: ${e.detail}"); 1u8 }
+        }
+    }
+}

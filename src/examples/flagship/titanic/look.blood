@@ -1,0 +1,308 @@
+/// Sky, sea and surface textures.
+namespace bloodshot.titanic
+
+// Bright stars: right ascension (hours), declination (degrees), magnitude, colour index B-V.
+// The sky is set for 41.7 N at local sidereal time 15.4 h, which is about 2:15 a.m.
+// ship's time on 15 April 1912.
+priv const STARS: [(f32, f32, f32, f32); 84] = [
+    (14.261, 19.18, -0.05, 1.23), (18.616, 38.78, 0.03, 0.0), (5.278, 46.0, 0.08, 0.8), (19.846, 8.87, 0.77, 0.22)
+    (13.420, -11.16, 0.98, -0.23), (16.490, -26.43, 1.06, 1.83), (20.690, 45.28, 1.25, 0.09), (10.139, 11.97, 1.36, -0.11)
+    (7.755, 28.03, 1.14, 1.0), (7.577, 31.89, 1.58, 0.03), (12.900, 55.96, 1.76, -0.02), (11.062, 61.75, 1.81, 1.07)
+    (13.792, 49.31, 1.85, -0.19), (11.031, 56.38, 2.37, -0.02), (11.897, 53.69, 2.44, 0.0), (12.257, 57.03, 3.32, 0.08)
+    (13.399, 54.93, 2.23, 0.02), (2.530, 89.26, 1.97, 0.6), (14.845, 74.16, 2.07, 1.47), (15.345, 71.83, 3.0, 0.05)
+    (15.578, 26.71, 2.22, -0.02), (15.464, 29.11, 3.66, 0.28), (15.712, 26.30, 3.81, 0.0), (15.826, 26.07, 4.6, 0.8), (15.959, 26.88, 4.14, 1.23), (15.549, 31.36, 4.14, -0.13)
+    (14.749, 27.07, 2.35, 0.97), (13.911, 18.40, 2.68, 0.58), (15.032, 40.39, 3.5, 0.97), (14.535, 38.31, 3.03, 0.19), (15.258, 33.31, 3.46, 0.95), (14.531, 30.37, 3.58, 1.3)
+    (16.504, 21.49, 2.78, 0.94), (16.688, 31.60, 2.81, 0.65), (17.250, 36.81, 3.16, 1.44), (17.005, 30.93, 3.92, -0.01), (16.715, 38.92, 3.48, 0.92), (17.244, 24.84, 3.12, 0.08), (17.244, 14.39, 3.0, 1.16)
+    (17.582, 12.56, 2.08, 0.15), (17.173, -15.72, 2.43, 0.06), (16.619, -10.57, 2.54, 0.02), (16.239, -3.69, 2.73, 1.58), (17.725, 4.57, 2.76, 1.17)
+    (15.738, 6.43, 2.63, 1.17), (15.283, -9.38, 2.61, -0.07), (14.848, -16.04, 2.75, 0.15)
+    (16.005, -22.62, 2.29, -0.12), (16.091, -19.81, 2.56, -0.06), (15.981, -26.11, 2.89, -0.18), (16.353, -25.59, 2.9, 0.13), (16.598, -28.22, 2.82, -0.21), (16.836, -34.29, 2.29, 1.14)
+    (18.746, 39.67, 4.6, 0.17), (18.835, 33.36, 3.52, 0.0), (18.982, 32.69, 3.25, -0.05), (18.746, 37.60, 4.34, 0.19), (18.908, 36.90, 4.22, 1.6)
+    (20.370, 40.26, 2.23, 0.67), (19.512, 27.96, 3.05, 1.09), (19.750, 45.13, 2.86, -0.02), (20.770, 33.97, 2.48, 1.02)
+    (19.771, 10.61, 2.72, 1.51), (19.922, 6.41, 3.71, 0.86), (17.943, 51.49, 2.23, 1.52), (17.507, 52.30, 2.79, 0.95), (16.400, 61.51, 2.73, 0.91), (19.209, 67.66, 3.07, 0.99), (14.073, 64.38, 3.67, -0.05)
+    (12.934, 38.32, 2.89, -0.12), (12.694, -1.45, 2.74, 0.36), (13.036, 10.96, 2.85, 0.93), (13.578, -0.60, 3.38, 0.11), (12.926, 3.40, 3.39, 1.57)
+    (11.818, 14.57, 2.14, 0.09), (11.235, 20.52, 2.56, 0.13), (10.333, 19.84, 2.01, 1.13), (10.122, 16.76, 3.48, -0.03), (11.237, 15.43, 3.33, 0.0)
+    (12.263, -17.54, 2.58, -0.11), (12.497, -16.52, 2.94, -0.01), (12.573, -23.40, 2.65, 0.89), (12.169, -22.62, 3.02, 1.33), (18.350, -29.83, 2.7, 1.38)
+]
+priv const LAT: f32 = 0.7278           // 41.7 deg north
+priv const LST: f32 = 15.4
+
+/// World direction of a star when the bow (-X) points north.
+priv fn star_dir(ra: f32, dec: f32) -> bloodshot.V3 {
+    let h = (LST - ra) * PI / 12.0; let d = dec * PI / 180.0
+    let north = sin(d) * cos(LAT) - cos(d) * cos(h) * sin(LAT)
+    let east = -cos(d) * sin(h)
+    let up = sin(d) * sin(LAT) + cos(d) * cos(h) * cos(LAT)
+    v(-north, up, -east)
+}
+priv fn star_tint(bv: f32) -> bloodshot.V3 {
+    let k = c01((bv + 0.2) / 1.9)
+    v(mix(0.72, 1.0, ss(0.0, 0.4, k)), mix(0.84, 0.70, k), mix(1.1, 0.42, k))
+}
+priv fn splat(mut c: bloodshot.Color2D, d: bloodshot.V3, tint: bloodshot.V3, amp: f32, r: f32) {
+    if d.y < -0.02 { return }
+    let u = fract(0.5 - std.f32.atan2(d.x, d.z) / (2.0 * PI)); let t = std.f32.acos(mn(mx(d.y, -1.0), 1.0)) / PI
+    let cx = u * c.w.to_f32(); let cy = t * c.h.to_f32()
+    let st = 1.0 / mx(sin(t * PI), 0.05)
+    let ry = (r * 2.5 + 1.0).to_i64(); let rx = (r * 2.5 * st + 1.0).to_i64()
+    for j in -ry..=ry {
+        for i in -rx..=rx {
+            let px = cx.to_i64() + i; let py = cy.to_i64() + j
+            if py < 0i64 || py >= c.h.to_i64() { continue }
+            let q = ((px % c.w.to_i64()) + c.w.to_i64()) % c.w.to_i64()
+            let dx = (px.to_f32() + 0.5 - cx) / st; let dy = py.to_f32() + 0.5 - cy
+            let g = amp * expf(-(dx * dx + dy * dy) / (r * r))
+            if g < 0.0004 { continue }
+            let o = c.get(q.to_u32(), py.to_u32())
+            c.set(q.to_u32(), py.to_u32(), bloodshot.Rgba2D { r: o.r + tint.x * g, g: o.g + tint.y * g, b: o.b + tint.z * g, a: 1.0 })
+        }
+    }
+}
+/// Moonless, cloudless sky: faint airglow, the Milky Way, and the real bright stars.
+pub fn bake_sky(mut g: bloodshot.Geometry3D) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let ww: u32 = 8192u32; let hh: u32 = 4096u32
+    let c = bloodshot.Color2D.zeros(ww, hh)
+    // Galactic pole at RA 12.857 h, dec +27.1.
+    let pole = star_dir(12.857, 27.1)
+    // The Milky Way changes slowly, so it is worked out on a grid eight times coarser and blended.
+    let gw: u32 = ww / 8u32; let gh: u32 = hh / 16u32 + 2u32
+    let way: Vec<f32> = []
+    for y in 0u32..gh {
+        let t = y.to_f32() * 8.0 / hh.to_f32() * PI; let up = cos(t)
+        for x in 0u32..gw {
+            let a = -(x.to_f32() * 8.0 / ww.to_f32() - 0.5) * 2.0 * PI
+            let d = v(sin(t) * sin(a), up, sin(t) * cos(a)); let b = d.dot(pole); let mw: f32 = 0.0
+            if absf(b) < 0.36 {
+                let n = 0.45 + 0.8 * fbm(d.mul(9.0), 4) + 0.35 * fbm(d.mul(40.0), 2)
+                let rift = ss(0.1, 0.5, fbm(d.mul(7.0).add(v(3.0, 1.0, 2.0)), 3) + 0.35 * (1.0 - absf(b) * 9.0))
+                mw = 0.0024 * expf(-b * b * 38.0) * mx(n, 0.0) * (1.0 - 0.75 * rift) * ss(0.0, 0.25, up)
+            }
+            way.push(mw)
+        }
+    }
+    for y in 0u32..hh {
+        let up = cos((y.to_f32() + 0.5) / hh.to_f32() * PI)
+        let glow = 0.0030 + 0.0020 * powf(1.0 - absf(up), 3.0)
+        let r = glow * 0.62; let e = glow * 0.78; let b = glow * 1.04
+        let row = y.to_u64() * ww.to_u64(); let gy = (y / 8u32).to_u64(); let fy = (y % 8u32).to_f32() / 8.0
+        let lit = up > 0.0 && gy + 1u64 < gh.to_u64()
+        for x in 0u64..ww.to_u64() {
+            let mw: f32 = 0.0
+            if lit {
+                let gx = x / 8u64; let hx = (gx + 1u64) % gw.to_u64(); let fx = fi(x % 8u64) / 8.0
+                let p = gy * gw.to_u64(); let q = p + gw.to_u64()
+                mw = mix(mix(way[p + gx], way[p + hx], fx), mix(way[q + gx], way[q + hx], fx), fy)
+            }
+            c.r[row + x] = r + mw * 0.60; c.g[row + x] = e + mw * 0.58; c.b[row + x] = b + mw * 0.62
+        }
+    }
+    // Faint field stars, then the catalogue.
+    for i in 0u64..5200 {
+        let z = rnd(i * 3 + 1); let a = rnd(i * 3 + 2) * 2.0 * PI; let s = sqrt(1.0 - z * z)
+        let mag = 6.6 - 3.6 * powf(rnd(i * 3 + 3), 6.0)
+        let amp = 0.20 * powf(10.0, -0.4 * (mag - 3.0)) * ss(0.0, 0.07, z)
+        splat(mut c, v(s * cos(a), z, s * sin(a)), star_tint(1.4 * rnd(i + 91)), amp, 0.74)
+    }
+    for s in STARS {
+        let d = star_dir(s.0, s.1)
+        let amp = mn(0.80 * powf(10.0, -0.17 * (s.2 - 3.0)), 1.3)
+        splat(mut c, d, star_tint(s.3), amp * ss(0.0, 0.07, d.y), 0.78 + 0.16 * mx(2.0 - s.2, 0.0))
+    }
+    c.upload_env_hdr(mut g)?
+}
+
+/// Sixty-four lit rooms behind glass, eight by eight: a lamp near the ceiling, curtains drawn on some, each its own brightness.
+pub fn bake_rooms(mut g: bloodshot.Geometry3D) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let n: u32 = 512u32
+    let c = bloodshot.Color2D.zeros(n, n)
+    for y in 0u32..n {
+        for x in 0u32..n {
+            let cell = (x / 64u32 + 8u32 * (y / 64u32)).to_u64()
+            let u = (x % 64u32).to_f32() / 63.0; let t = (y % 64u32).to_f32() / 63.0
+            let base = if rnd(cell * 5 + 9) < 0.22 { 0.04 } else { 0.16 + 0.78 * powf(rnd(cell * 5 + 2), 1.6) }
+            let lx = 0.2 + 0.6 * rnd(cell * 5 + 3); let dx = u - lx; let dy = t - 0.16
+            let room = 0.42 + 0.42 * (1.0 - t) + 0.9 * expf(-(dx * dx + dy * dy) * 26.0)
+            let drawn = if rnd(cell * 5 + 4) < 0.55 { 0.10 + 0.26 * rnd(cell * 5 + 5) } else { 0.0 }
+            let fold = 0.40 + 0.12 * sin(u * 70.0 + fi(cell))
+            let edge = mn(u, 1.0 - u)
+            let curtain = mix(fold, 1.0, ss(drawn - 0.03, drawn + 0.01, edge))
+            let k = base * room * (if drawn > 0.0 { curtain } else { 1.0 }) * (0.86 + 0.2 * noise(v(u * 5.0 + fi(cell) * 3.0, t * 5.0, 1.0)))
+            c.set(x, y, bloodshot.Rgba2D { r: c01(k), g: c01(k * (0.93 + 0.07 * rnd(cell + 700))), b: c01(k * (0.80 + 0.20 * rnd(cell + 800))), a: 1.0 })
+        }
+    }
+    c.upload_srgb(mut g)?
+}
+
+/// Fine capillary ripples on a dead calm sea, periodic over the tile.
+pub fn bake_ripples(mut g: bloodshot.Geometry3D, n: u32, waves: u64, rms: f32, seed: u64, lo: f32, hi: f32) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let s = bloodshot.Slope2D.zeros(n, n)
+    let k: Vec<(f32, f32, f32, f32)> = []
+    for i in 0..waves {
+        let a = rnd(seed + i * 5) * 2.0 * PI
+        let f = lo * powf(hi / lo, rnd(seed + i * 5 + 1))
+        let kx = std.f32.round(f * cos(a)); let ky = std.f32.round(f * sin(a))
+        k.push((kx * 2.0 * PI, ky * 2.0 * PI, rnd(seed + i * 5 + 2) * 2.0 * PI, (0.5 + rnd(seed + i * 5 + 3)) / mx(sqrt(kx * kx + ky * ky), 1.0)))
+    }
+    let norm = rms / (sqrt(fi(waves)) * 0.7071 * 1.0 * 2.0 * PI)
+    // Each wave is turned by a fixed angle from one texel to the next, so a row needs one sine per wave.
+    let sx: Vec<f32> = []; let sy: Vec<f32> = []; for x in 0u32..n { sx.push(0.0); sy.push(0.0) }
+    for y in 0u32..n {
+        let t = y.to_f32() / n.to_f32()
+        for x in 0u64..n.to_u64() { sx[x] = 0.0; sy[x] = 0.0 }
+        for q in k {
+            let a = q.1 * t + q.2; let step = q.0 / n.to_f32()
+            let c = cos(a); let e = sin(a); let cs = cos(step); let sn = sin(step); let gx = q.3 * q.0; let gy = q.3 * q.1
+            for x in 0u64..n.to_u64() {
+                sx[x] = sx[x] + c * gx; sy[x] = sy[x] + c * gy
+                let d = c * cs - e * sn; e = e * cs + c * sn; c = d
+            }
+        }
+        for x in 0u32..n { s.set(x, y, sx[x.to_u64()] * norm, sy[x.to_u64()] * norm) }
+    }
+    s.upload_slope16(mut g)?
+}
+
+/// Fractured ice: overlapping flat chips with sharp edges, periodic over the tile.
+pub fn bake_chips(mut g: bloodshot.Geometry3D) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let n: u32 = 1024u32
+    let h = bloodshot.Field2D.zeros(n, n)
+    let a = bloodshot.fbm_tile(n, n, 14u32, 4u32, 71u32); let c = bloodshot.fbm_tile(n, n, 40u32, 3u32, 97u32)
+    for y in 0u32..n { for x in 0u32..n { h.set(x, y, 26.0 * absf(a.get(x, y) - 0.5) + 7.0 * absf(c.get(x, y) - 0.5)) } }
+    let s = h.to_slope(1.0, bloodshot.Wrap2D.Repeat)
+    s.upload_slope16(mut g)?
+}
+
+/// Riveted, lapped shell plating: 9.0 m by 3.6 m of hull, two strakes high.
+pub fn bake_plates(mut g: bloodshot.Geometry3D) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let ww: u32 = 1536u32; let hh: u32 = 614u32
+    let h = bloodshot.Field2D.zeros(ww, hh)
+    let mx_px: f32 = 1536.0 / 9.0
+    for y in 0u32..hh {
+        for x in 0u32..ww {
+            let px = x.to_f32() / mx_px; let py = y.to_f32() / hh.to_f32() * 3.6
+            let row = std.f32.floor(py / 1.8); let ly = py - row * 1.8
+            let bx0 = fract(px / 9.0 + row * 0.47) * 9.0
+            let e = 0.014 * ss(0.0, 0.03, ly) - 0.014 * ss(1.77, 1.8, ly)          // lap joint
+            let butt = mn(bx0, 9.0 - bx0)
+            e = e - 0.004 * (1.0 - ss(0.0, 0.02, butt))
+            let r: f32 = 0.0
+            for yy in [0.06f32, 0.14, 1.66, 1.74] {
+                let cx = fract(px / 0.11) * 0.11 - 0.055; let d2 = cx * cx + (ly - yy) * (ly - yy)
+                r = mx(r, 0.006 * sqrt(c01(1.0 - d2 / 0.00036)))
+            }
+            for xx in [0.07f32, 0.15] {
+                let cy = fract(ly / 0.11) * 0.11 - 0.055; let d2 = cy * cy + (butt - xx) * (butt - xx)
+                r = mx(r, 0.006 * sqrt(c01(1.0 - d2 / 0.00036)))
+            }
+            let dish = 0.006 * noise(v(px * 0.9, py * 1.6, row * 7.0))
+            h.set(x, y, (e + r + dish) * mx_px)
+        }
+    }
+    let s = h.to_slope(1.0, bloodshot.Wrap2D.Repeat)
+    s.upload_slope16(mut g)?
+}
+
+/// Sanded pine planks, 5 in wide with dark caulked seams. 2.032 m square.
+pub fn bake_planks(mut g: bloodshot.Geometry3D, planks: u32, tone: bloodshot.V3) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let n: u32 = 1024u32
+    let c = bloodshot.Color2D.zeros(n, n)
+    for y in 0u32..n {
+        for x in 0u32..n {
+            let u = x.to_f32() / n.to_f32(); let t = y.to_f32() / n.to_f32() * planks.to_f32()
+            let p = std.f32.floor(t); let f = t - p
+            let shift = rnd(p.to_u64() + 5); let run = fract(u + shift)
+            let seam = ss(0.0, 0.045, f) * ss(0.0, 0.045, 1.0 - f) * ss(0.0, 0.004, mn(run, 1.0 - run))
+            let grain = 0.5 + 0.5 * noise(v(u * 14.0, t * 9.0 + p * 3.1, p * 7.7)) * 0.6 + 0.2 * noise(v(u * 60.0, t * 40.0, p))
+            let k = (0.72 + 0.22 * rnd(p.to_u64() + 60) + 0.22 * grain) * mix(0.12, 1.0, seam)
+            c.set(x, y, bloodshot.Rgba2D { r: c01(tone.x * k), g: c01(tone.y * k), b: c01(tone.z * k), a: 1.0 })
+        }
+    }
+    c.upload_srgb(mut g)?
+}
+
+/// Quarter-sawn oak with ray fleck; the grain runs along V.
+pub fn bake_oak(mut g: bloodshot.Geometry3D) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let n: u32 = 1024u32
+    let c = bloodshot.Color2D.zeros(n, n)
+    for y in 0u32..n {
+        for x in 0u32..n {
+            let u = x.to_f32() / n.to_f32(); let t = y.to_f32() / n.to_f32()
+            let warp = noise(v(u * 4.0, t * 1.5, 2.0)) * 0.05
+            let ring = 0.5 + 0.5 * sin((u + warp) * 190.0 + 6.0 * noise(v(u * 9.0, t * 2.0, 5.0)))
+            let pore = ss(0.35, 0.8, noise(v(u * 240.0, t * 14.0, 1.0)))
+            let fleck = ss(0.45, 0.75, noise(v(u * 36.0, t * 13.0, 9.0)))
+            let k = 0.70 + 0.16 * ring - 0.22 * pore + 0.20 * fleck + 0.18 * noise(v(u * 3.0, t * 2.0, 3.0))
+            c.set(x, y, bloodshot.Rgba2D { r: c01(0.33 * k), g: c01(0.200 * k), b: c01(0.098 * k), a: 1.0 })
+        }
+    }
+    c.upload_srgb(mut g)?
+}
+
+/// Cream and black linoleum squares with a small inset, 1.2 m repeat.
+pub fn bake_lino(mut g: bloodshot.Geometry3D) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let n: u32 = 768u32
+    let c = bloodshot.Color2D.zeros(n, n)
+    for y in 0u32..n {
+        for x in 0u32..n {
+            let u = x.to_f32() / n.to_f32(); let t = y.to_f32() / n.to_f32()
+            let fx = fract(u * 2.0); let fy = fract(t * 2.0)
+            let ex = mn(fx, 1.0 - fx); let ey = mn(fy, 1.0 - fy); let e = mn(ex, ey)
+            let border = e < 0.10
+            let dia = absf(fx - 0.5) + absf(fy - 0.5)
+            let dark = (border && !(ex < 0.10 && ey < 0.10)) || (dia < 0.17) || (dia > 0.33 && dia < 0.38)
+            let marble = 0.92 + 0.10 * fbm(v(u * 11.0, t * 11.0, 1.0), 4)
+            let grout: f32 = if absf(e - 0.10) < 0.004 || e < 0.003 { 0.55 } else { 1.0 }
+            let k = marble * grout
+            if dark { c.set(x, y, bloodshot.Rgba2D { r: 0.022 * k, g: 0.020 * k, b: 0.019 * k, a: 1.0 }) }
+            else { c.set(x, y, bloodshot.Rgba2D { r: 0.74 * k, g: 0.66 * k, b: 0.51 * k, a: 1.0 }) }
+        }
+    }
+    c.upload_srgb(mut g)?
+}
+
+/// Painted steel: slightly uneven, with drips and scuffs. Multiplies a scalar albedo.
+pub fn bake_grime(mut g: bloodshot.Geometry3D, seed: f32, depth: f32) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let n: u32 = 768u32
+    let a = bloodshot.fbm_tile(n, n, 5u32, 6u32, 11u32 + seed.to_u32())
+    let b = bloodshot.fbm_tile(n, n, 24u32, 4u32, 23u32 + seed.to_u32())
+    let c = bloodshot.Color2D.zeros(n, n)
+    for y in 0u32..n {
+        for x in 0u32..n {
+            let k = 1.0 - depth * ss(0.42, 0.75, a.get(x, y)) - depth * 0.6 * ss(0.5, 0.72, b.get(x, y))
+            c.set(x, y, bloodshot.Rgba2D { r: c01(k), g: c01(k * 0.985), b: c01(k * 0.955), a: 1.0 })
+        }
+    }
+    c.upload_srgb(mut g)?
+}
+
+pub fn sheet(mut m: bloodshot.Mesh3D, xa: f32, xb: f32, za: f32, zb: f32) {
+    m.push_quad_uv([v(xa, 0.0, zb), v(xb, 0.0, zb), v(xb, 0.0, za), v(xa, 0.0, za)],
+        [uv(xa / 80.0, zb / 80.0), uv(xb / 80.0, zb / 80.0), uv(xb / 80.0, za / 80.0), uv(xa / 80.0, za / 80.0)], v(0.0, 1.0, 0.0))
+}
+pub fn sea_full() -> bloodshot.Mesh3D { let m = bloodshot.Mesh3D {}; sheet(mut m, -16000.0, 16000.0, -16000.0, 16000.0); move m }
+/// Flat sea out to the horizon around a rectangular hole that a moving patch fills.
+pub fn sea_ring(x0: f32, x1: f32, z0: f32, z1: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let far: f32 = 16000.0
+    sheet(mut m, -far, x0, -far, far); sheet(mut m, x1, far, -far, far)
+    sheet(mut m, x0, x1, -far, z0); sheet(mut m, x0, x1, z1, far)
+    move m
+}
+
+/// The open sea seen from the side, surface at the top: haze that dies away with depth, with
+/// slanting shafts near the surface and a slow mottling. 330 m wide, 165 m deep, repeating sideways.
+pub fn bake_deep(mut g: bloodshot.Geometry3D) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let n: u32 = 1024u32
+    let c = bloodshot.Color2D.zeros(n, n)
+    for y in 0u32..n {
+        for x in 0u32..n {
+            let a = x.to_f32() / n.to_f32() * 2.0 * PI; let d = y.to_f32() / n.to_f32() * 165.0
+            // Coordinates on a ring, so that the two sides meet.
+            let lean = a + d * 0.006; let px = cos(lean) * 9.0; let pz = sin(lean) * 9.0
+            let shaft = ss(0.45, 0.85, noise(v(px * 1.9 + 40.0, d * 0.010, pz * 1.9 + 40.0))) + 0.6 * ss(0.5, 0.9, noise(v(px * 5.3 + 80.0, d * 0.016, pz * 5.3 + 80.0)))
+            let murk = fbm(v(cos(a) * 6.0 + 20.0, d * 0.045, sin(a) * 6.0 + 20.0), 4)
+            let k = expf(-d / 26.0) * (0.75 + 0.45 * murk) + 0.05 * shaft * expf(-d / 17.0) * ss(0.0, 5.0, d) + 0.012
+            c.set(x, y, bloodshot.Rgba2D { r: c01(0.16 * k * expf(-d / 40.0)), g: c01(0.52 * k), b: c01(0.66 * k * expf(d / 240.0)), a: 1.0 })
+        }
+    }
+    c.upload_srgb(mut g)?
+}

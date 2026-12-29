@@ -1,0 +1,193 @@
+/// The iceberg as a solid: one field says how far any point is from the ice, and another says what the ice is
+/// like at that point. Cracks, layers and colour run through the volume, so the surface shows whatever it cuts.
+/// Metres, Y up from the sea, X toward the ship's stern, +Z toward the ship.
+namespace bloodshot.titanic
+
+priv const BERG_FACES: u64 = 90          // six blocks of fifteen fracture planes
+priv const RUB: f32 = 13.5               // the flat the hull has rubbed, on the side toward the ship
+@derive(Copy)
+pub struct Berg { n: [bloodshot.V3; 90], d: [f32; 90], fine: bool, aft: f32 }   // aft: where the rubbed face ends toward the stern
+
+pub fn berg_new(fine: bool) -> Berg {
+    // Steep at the stern end, a long broken slope at the other, 28 m above the water.
+    let c = [v(0.0, -3.5, -2.0), v(8.0, 5.0, -5.0), v(-7.0, 2.0, -4.0), v(-24.0, 0.0, -3.0), v(9.0, 6.5, 5.0), v(12.0, 11.0, -7.0)]
+    let r = [v(36.0, 9.0, 16.0), v(13.5, 21.5, 12.0), v(18.0, 15.0, 12.5), v(10.0, 15.0, 9.0), v(18.0, 17.0, 15.5), v(7.5, 18.0, 8.0)]
+    let b = Berg { n: [v(0.0, 1.0, 0.0); 90], d: [0.0f32; 90], fine, aft: 0.0 }
+    for k in 0u64..6 { for i in 0u64..15 {
+        let s = k * 401 + i * 7 + 23
+        let y = 1.0 - (fi(i) + 0.5) / 7.5; let q = sqrt(1.0 - y * y); let a = 2.39996 * fi(i) + fi(k) * 1.7
+        let e = v(q * cos(a) + 0.55 * (rnd(s + 1) - 0.5), 0.8 * y + 0.5 * (rnd(s + 2) - 0.5), q * sin(a) + 0.55 * (rnd(s + 3) - 0.5)).unit()
+        let g = v(e.x / r[k].x, e.y / r[k].y, e.z / r[k].z); let l = 1.0 / g.length(); let m = g.mul(l)
+        b.n[k * 15 + i] = m; b.d[k * 15 + i] = m.dot(c[k]) + (0.74 + 0.26 * rnd(s + 4)) * l
+    } }
+    let x: f32 = 28.0
+    while x > 0.0 && berg_at(b, v(x, 13.0, RUB - 0.55)) > 0.0 { x = x - 0.1 }
+    b.aft = x
+    b
+}
+/// Tilted flats left by breaking, from the eight nearest of a scatter of points.
+priv fn flats(p: bloodshot.V3, size: f32) -> f32 {
+    let q = p.mul(1.0 / size); let ix = std.f32.floor(q.x - 0.5); let iy = std.f32.floor(q.y - 0.5); let iz = std.f32.floor(q.z - 0.5)
+    let sum: f32 = 0.0; let all: f32 = 1.0e-20
+    for a in 0u64..2 { for b in 0u64..2 { for c in 0u64..2 {
+        let x = ix + fi(a); let y = iy + fi(b); let z = iz + fi(c)
+        let h = ((x + 500.0) * 1.0 + (y + 500.0) * 1009.0 + (z + 500.0) * 9176.0).to_u64()
+        let k = (rnd(h) * 16777216.0).to_u64(); let k2 = (rnd(h + 77777) * 16777216.0).to_u64()
+        let d = q.sub(v(x + 0.25 + fi(k % 256) / 512.0, y + 0.25 + fi((k / 256) % 256) / 512.0, z + 0.25 + fi(k / 65536) / 512.0))
+        let w = expf(-42.0 * d.dot(d)); all = all + w
+        sum = sum + w * (1.1 * d.dot(v(fi(k2 % 256) / 256.0 - 0.5, fi((k2 / 256) % 256) / 256.0 - 0.5, fi(k2 / 65536) / 256.0 - 0.5)) + 0.30 * (fi((k + k2) % 256) / 256.0 - 0.5))
+    } } }
+    sum / all * size
+}
+/// Place across the yearly layers of the ice, which lie tilted because the berg has rolled.
+priv fn layer(p: bloodshot.V3) -> f32 { p.dot(v(0.30, 0.92, 0.25)) + 1.1 * noise(p.mul(0.11)) }
+/// Signed distance to the nearest of a few deep cracks.
+priv fn cleft(p: bloodshot.V3) -> f32 {
+    let bend = 1.1 * noise(p.mul(0.21)) + 0.35 * noise(p.mul(0.8))
+    let a = absf(p.dot(v(0.93, 0.18, 0.32)) - 4.5 + bend); let b = absf(p.dot(v(0.80, -0.25, -0.54)) + 11.0 + bend); let c = absf(p.dot(v(0.45, 0.80, -0.40)) - 13.0 - bend)
+    let d = absf(p.dot(v(0.88, 0.42, -0.22)) - 19.5 - bend)
+    mn(mn(a, b), mn(c, d))
+}
+priv fn berg_rough(b: Berg, p: bloodshot.V3) -> f32 {
+    let d: f32 = 1.0e6
+    for k in 0u64..6 {
+        let far: f32 = -1.0e6
+        for i in (k * 15)..(k * 15 + 15) { far = mx(far, b.n[i].dot(p) - b.d[i]) }
+        let h = c01(0.5 + 0.5 * (d - far) / 0.3); d = mix(d, far, h) - 0.3 * h * (1.0 - h)
+    }
+    d
+}
+/// Metres from the ice: negative inside.
+pub fn berg_at(b: Berg, p: bloodshot.V3) -> f32 {
+    let base = mx(berg_rough(b, p), p.z - RUB - 0.6)
+    if absf(base) > 3.2 { return base }
+    let d = base
+    let q = p.add(v(noise(p.mul(0.16)), noise(p.mul(0.16).add(v(9.0, 0.0, 0.0))), noise(p.mul(0.16).add(v(0.0, 9.0, 0.0)))).mul(1.3))
+    let wild = ss(-0.35, 0.45, noise(p.mul(0.085).add(v(4.0, 2.0, 8.0))))       // broken here, melted smooth there
+    let wash = ss(8.0, 2.0, p.y)                                              // the sea has worked the lowest metres
+    d = d + 0.80 * flats(q, 7.0) + mix(0.42, 0.75, wild) * (1.0 - 0.5 * wash) * flats(q.add(v(31.0, 7.0, 3.0)), 2.1)
+    // Small sharp facets where it broke, almost none where it melted.
+    if b.fine { d = d + mix(0.24, 0.60, wild) * (1.0 - 0.4 * wash) * flats(q.add(v(5.0, 17.0, 11.0)), 0.62) }
+    // Harder and softer layers stand out and fall back.
+    let s = layer(p)
+    d = d + 0.20 * noise(v(s * 0.75, 3.0, 5.0)) + 0.07 * noise(v(s * 2.6, 8.0, 1.0))
+    // Meltwater has cut channels down the smoother faces.
+    let run = absf(noise(v(q.x * 0.55, p.y * 0.055, q.z * 0.55 + 3.0)))
+    d = d + 0.10 * (1.0 - wild) * powf(1.0 - mn(run * 2.6, 1.0), 2.0)
+    // Hollows a stride across with sharp ribs between, as melting ice has.
+    d = d + mix(0.05, 0.22, wash) * absf(noise(p.mul(0.95))) + 0.5 * mix(0.05, 0.12, wash) * absf(noise(p.mul(2.3).add(v(5.0, 1.0, 7.0))))
+    // The detail stays within two metres of the solid, so nothing hangs loose beside it.
+    let push = d - base; d = base + push / sqrt(1.0 + push * push / 4.0)
+    // Undercut at the water line.
+    d = d + 0.9 * expf(-powf(absf(p.y - 0.6) / 0.9, 2.0))
+    // Open cracks, a hand to half a metre wide and up to three metres deep.
+    let open = 0.16 + 0.16 * noise(p.mul(0.33))
+    d = mx(d, mn(open - cleft(p), d + 3.0 * ss(0.10, 0.22, open)))
+    // The side of the ship has worn this face down, unevenly, with a few long scores along it.
+    let rub = p.z - RUB + 0.30 * absf(noise(v(p.x * 0.21, p.y * 0.27, 6.0))) + 0.16 * absf(noise(v(p.x * 0.7, p.y * 0.9, 2.0)))
+    rub = rub + 0.07 * ss(0.25, 0.5, noise(v(p.x * 0.10, p.y * 1.3, 1.0)))
+    let near = c01(0.5 + 0.5 * (rub - d) / 0.35); d = mix(d, rub, near) + 0.35 * near * (1.0 - near)
+    if b.fine { d = d + 0.050 * absf(noise(p.mul(4.3))) + 0.022 * noise(p.mul(9.0)) }
+    d
+}
+impl bloodshot.SdfField for Berg { fn dist(f: Berg, p: bloodshot.V3) -> f32 { berg_at(f, p) } }
+
+/// Colour and gloss of the ice at a point of the surface with normal `n`.
+priv fn berg_paint(b: Berg, p: bloodshot.V3, n: bloodshot.V3) -> bloodshot.Paint3D {
+    let s = layer(p); let cloud = fbm(p.mul(0.22).add(v(2.0, 6.0, 1.0)), 4); let mist = noise(p.mul(1.7))
+    // Old glacier ice is white with bubbles. Water that froze in cracks and between layers is clear and looks blue.
+    let ice = v(0.64, 0.79, 0.91).lerp(v(0.41, 0.61, 0.76), ss(-0.25, 0.35, cloud + 0.15 * mist))
+    let seam = mx(ss(0.055, 0.010, absf(noise(v(s * 0.36, 1.0, 4.0)) + 0.04 * mist)), 0.6 * ss(0.05, 0.0, absf(noise(v(s * 1.05, 7.0, 2.0)) + 0.05 * mist)))
+    let vein = 0.85 * ss(0.50, 0.10, cleft(p) + 0.12 * mist)
+    let clear = mx(0.75 * seam, vein)
+    let tint = ice.lerp(v(0.16, 0.38, 0.50), clear)
+    // Wet, clear and darker where the swell reaches.
+    let wet = ss(3.4, 0.8, p.y + 0.9 * noise(p.mul(0.45)))
+    tint = tint.lerp(v(0.20, 0.36, 0.42), 0.75 * wet)
+    // Dust and grit in a few layers.
+    tint = tint.mul(1.0 - 0.30 * ss(0.42, 0.62, noise(v(s * 0.55, 12.0, 9.0)) + 0.12 * mist))
+    // Old snow lies on what faces up.
+    let snow = ss(0.50, 0.78, n.y + 0.22 * noise(p.mul(0.8)) + 0.10 * mist) * ss(2.5, 5.0, p.y)
+    tint = tint.lerp(v(0.80, 0.85, 0.89), snow)
+    // Less light gets into hollows than the renderer's few bounces show.
+    let deep = c01((0.55 - berg_at(b, p.add(n.mul(0.55)))) / 0.55); tint = tint.mul(1.0 - 0.38 * deep)
+    let gloss = mix(mix(-0.10 + 0.12 * mist, -0.34, mx(clear, wet)), 0.30, snow)
+    bloodshot.Paint3D { tint, source: p, roughness_delta: gloss }
+}
+/// The mesh, `cell` metres to a step.
+pub fn berg_mesh(b: Berg, cell: f32) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } { berg_mesh_at(b, cell, 10.0)? }
+/// `steep` bounds how fast the field may change per metre. Too low a value leaves holes.
+pub fn berg_mesh_at(b: Berg, cell: f32, steep: f32) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let lo = v(-39.0, -2.4, -22.0); let hi = v(29.0, 34.0, 16.0); let e = hi.sub(lo).mul(1.0 / cell)
+    let g = bloodshot.SdfGrid { min: lo, max: hi, nx: e.x.to_u64().to_u32(), ny: e.y.to_u64().to_u32(), nz: e.z.to_u64().to_u32(), lipschitz: steep }
+    move bloodshot.sdf_mesh_field_par(b, g, 48u32)?.mesh
+}
+@derive(Copy)
+priv struct Face { n: bloodshot.V3, c: bloodshot.Paint3D }
+/// Sets the normals from the ice itself and gives the paint, on all cores.
+pub fn berg_coat(b: Berg, mut m: bloodshot.Mesh3D, cell: f32) -> Vec<bloodshot.Paint3D> needs { std.tasks.Tasks } {
+    let faces = std.tasks.par_map(m.positions.view_of()) { p =>
+        let h = cell * 0.45
+        let d0 = berg_at(b, v(p.x + h, p.y - h, p.z - h)); let d1 = berg_at(b, v(p.x - h, p.y - h, p.z + h))
+        let d2 = berg_at(b, v(p.x - h, p.y + h, p.z - h)); let d3 = berg_at(b, v(p.x + h, p.y + h, p.z + h))
+        let n = v(d0 - d1 - d2 + d3, d2 + d3 - d0 - d1, d1 + d3 - d0 - d2).unit()
+        Face { n, c: berg_paint(b, p, n) }
+    }
+    let out = Vec.with_capacity<bloodshot.Paint3D>(faces.len())
+    for i in 0..faces.len() { m.normals[i] = faces[i].n; out.push(faces[i].c) }
+    move out
+}
+/// A broken piece: a lump cut by a dozen planes.
+pub fn lump_mesh(seed: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D.icosphere(1.0, 3u32)
+    for j in 0..m.positions.len() {
+        let e = m.positions[j].unit(); let far: f32 = 1.35
+        for i in 0u64..13 {
+            let y = 1.0 - (fi(i) + 0.5) / 6.5; let q = sqrt(1.0 - y * y); let a = 2.39996 * fi(i) + fi(seed); let s = seed * 97 + i * 5
+            let n = v(q * cos(a) + 0.6 * (rnd(s + 1) - 0.5), y + 0.6 * (rnd(s + 2) - 0.5), q * sin(a) + 0.6 * (rnd(s + 3) - 0.5)).unit()
+            let c = n.dot(e); if c > 0.05 { far = mn(far, (0.62 + 0.38 * rnd(s + 4)) / c) }
+        }
+        m.positions[j] = e.mul(far)
+    }
+    m.creased_normals(24.0)
+}
+
+// The solid takes minutes to turn into triangles, and it never changes, so the first run on a machine leaves the result in a file.
+priv const BERG_FILE: str = "target/titanic_berg_v1.bin"
+priv fn put32(mut o: Vec<u8>, x: u32) { o.push((x & 255u32).to_u8()); o.push(((x >> 8u32) & 255u32).to_u8()); o.push(((x >> 16u32) & 255u32).to_u8()); o.push((x >> 24u32).to_u8()) }
+priv fn put3(mut o: Vec<u8>, p: bloodshot.V3) { put32(mut o, std.f32.to_bits(p.x)); put32(mut o, std.f32.to_bits(p.y)); put32(mut o, std.f32.to_bits(p.z)) }
+priv fn get32(b: Vec<u8>, i: u64) -> u32 { b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24) }
+priv fn get3(b: Vec<u8>, i: u64) -> bloodshot.V3 { v(std.f32.from_bits(get32(b, i)), std.f32.from_bits(get32(b, i + 4)), std.f32.from_bits(get32(b, i + 8))) }
+/// By starlight and a few lamps ice is grey white; the blue shows only in the clear seams. Bubbles and frost break up the colour from hand to hand.
+priv fn pale(c: bloodshot.V3, p: bloodshot.V3) -> bloodshot.V3 {
+    let l = 0.30 * c.x + 0.55 * c.y + 0.15 * c.z; let g = v(l * 0.97, l * 1.0, l * 1.02).lerp(c, 0.34)
+    let frost = fbm(p.mul(3.1), 3); let fleck = noise(p.mul(13.0))
+    g.mul((0.74 + 0.62 * ss(-0.35, 0.45, frost)) * (0.92 + 0.16 * fleck))
+}
+/// The painted iceberg, read from the file when there is one.
+pub fn berg_ready(b: Berg, cell: f32) -> (bloodshot.Mesh3D, Vec<bloodshot.Paint3D>) needs { std.sys.Fs, std.tasks.Tasks } fails { bloodshot.Error } {
+    if std.sys.Fs.exists(BERG_FILE) ?? false {
+        let f = std.sys.Fs.read(BERG_FILE) ?? []
+        if f.len() > 8 {
+            let n = get32(f, 0).to_u64(); let t = get32(f, 4).to_u64()
+            if f.len() == 8 + n * 48 + t * 4 {
+                let m = bloodshot.Mesh3D { positions: Vec.with_capacity<bloodshot.V3>(n), normals: Vec.with_capacity<bloodshot.V3>(n), uvs: Vec.with_capacity<bloodshot.UV3D>(n), indices: Vec.with_capacity<u32>(t) }
+                let c = Vec.with_capacity<bloodshot.Paint3D>(n)
+                for i in 0..n {
+                    let a = 8 + i * 48; let p = get3(f, a); m.positions.push(p); m.normals.push(get3(f, a + 12))
+                    m.uvs.push(uv(std.f32.from_bits(get32(f, a + 24)), std.f32.from_bits(get32(f, a + 28))))
+                    c.push(bloodshot.Paint3D { tint: pale(get3(f, a + 32), p), source: p, roughness_delta: std.f32.from_bits(get32(f, a + 44)) })
+                }
+                for i in 0..t { m.indices.push(get32(f, 8 + n * 48 + i * 4)) }
+                return (move m, move c)
+            }
+        }
+    }
+    let m = berg_mesh(b, cell)?; let c = berg_coat(b, mut m, cell)
+    let o = Vec.with_capacity<u8>(8 + m.positions.len() * 48 + m.indices.len() * 4)
+    put32(mut o, m.positions.len().to_u32()); put32(mut o, m.indices.len().to_u32())
+    for i in 0..m.positions.len() { put3(mut o, m.positions[i]); put3(mut o, m.normals[i]); put32(mut o, std.f32.to_bits(m.uvs[i].u)); put32(mut o, std.f32.to_bits(m.uvs[i].v)); put3(mut o, c[i].tint); put32(mut o, std.f32.to_bits(c[i].roughness_delta)) }
+    for i in m.indices { put32(mut o, i) }
+    let _ = try { std.sys.Fs.write_atomic(BERG_FILE, o.view_of())?; true } catch { e => false }
+    (move m, move c)
+}

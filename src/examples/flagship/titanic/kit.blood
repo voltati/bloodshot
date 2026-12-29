@@ -1,0 +1,128 @@
+/// Small helpers shared by every file of the Titanic film.
+/// World: metres, Y up. Ship drawings are written in feet, X = feet aft of the
+/// stem, Y = feet above the design waterline, Z = feet to PORT (+) or starboard (-).
+namespace bloodshot.titanic
+
+
+priv const FT: f32 = 0.3048
+priv const PI: f32 = 3.14159265
+
+@inline priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+@inline priv fn uv(u: f32, w: f32) -> bloodshot.UV3D { bloodshot.UV3D { u, v: w } }
+@inline priv fn mn(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline priv fn mx(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+@inline priv fn c01(a: f32) -> f32 { mn(mx(a, 0.0), 1.0) }
+@inline priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+@inline priv fn ss(a: f32, b: f32, x: f32) -> f32 { let t = c01((x - a) / (b - a)); t * t * (3.0 - 2.0 * t) }
+@inline priv fn sin(a: f32) -> f32 { std.f32.sin(a) }
+@inline priv fn cos(a: f32) -> f32 { std.f32.cos(a) }
+@inline priv fn powf(a: f32, b: f32) -> f32 { std.f32.pow(mx(a, 0.0), b) }
+@inline priv fn sqrt(a: f32) -> f32 { std.f32.sqrt(mx(a, 0.0)) }
+@inline priv fn expf(a: f32) -> f32 { std.f32.pow(2.7182818, a) }
+@inline priv fn fract(a: f32) -> f32 { a - std.f32.floor(a) }
+@inline priv fn absf(a: f32) -> f32 { std.f32.abs(a) }
+@inline priv fn fi(i: u64) -> f32 { i.to_f32() }
+
+/// Deterministic hash of an integer to [0, 1).
+priv fn rnd(n: u64) -> f32 {
+    let x = (n % 1000003u64 + 11u64) * 48271u64 % 2147483647u64
+    let y = (x + 7919u64) * 69621u64 % 2147483647u64
+    let z = (y ^ (y >> 11u64)) * 16807u64 % 2147483647u64
+    (z % 16777216u64).to_f32() / 16777216.0
+}
+priv fn rnd3(a: i64, b: i64, c: i64) -> f32 {
+    let k = (a + 40000i64) * 73856093i64 + (b + 40000i64) * 19349663i64 + (c + 40000i64) * 83492791i64
+    rnd((k % 2147483647i64 + 2147483647i64).to_u64())
+}
+/// Value noise in [-1, 1].
+priv fn noise(p: bloodshot.V3) -> f32 {
+    let fx = std.f32.floor(p.x); let fy = std.f32.floor(p.y); let fz = std.f32.floor(p.z)
+    let tx = p.x - fx; let ty = p.y - fy; let tz = p.z - fz
+    let sx = tx * tx * (3.0 - 2.0 * tx); let sy = ty * ty * (3.0 - 2.0 * ty); let sz = tz * tz * (3.0 - 2.0 * tz)
+    let i = fx.to_i64(); let j = fy.to_i64(); let k = fz.to_i64()
+    let a = mix(mix(rnd3(i, j, k), rnd3(i + 1i64, j, k), sx), mix(rnd3(i, j + 1i64, k), rnd3(i + 1i64, j + 1i64, k), sx), sy)
+    let b = mix(mix(rnd3(i, j, k + 1i64), rnd3(i + 1i64, j, k + 1i64), sx), mix(rnd3(i, j + 1i64, k + 1i64), rnd3(i + 1i64, j + 1i64, k + 1i64), sx), sy)
+    mix(a, b, sz) * 2.0 - 1.0
+}
+priv fn fbm(p: bloodshot.V3, octaves: u64) -> f32 {
+    let q = p; let amp: f32 = 0.5; let sum: f32 = 0.0
+    for _ in 0..octaves { sum = sum + amp * noise(q); q = q.mul(2.03).add(v(17.1, 5.3, 9.7)); amp = amp * 0.5 }
+    sum
+}
+/// Smooth keyframe track: pairs of (time, value), eased between keys.
+priv fn keys(t: f32, k: [(f32, f32)]) -> f32 {
+    if t <= k[0].0 { return k[0].1 }
+    for i in 1..k.len {
+        if t < k[i].0 {
+            let a = k[i - 1]; let b = k[i]
+            return mix(a.1, b.1, (t - a.0) / (b.0 - a.0))
+        }
+    }
+    k[k.len - 1].1
+}
+
+/// A plain tapered rod.
+priv fn rod(mut m: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, r0: f32, r1: f32, seg: u64) {
+    let from = m.positions.len()
+    m.push_tube(a, b, bloodshot.TubeOptions { r0, r1, segments: seg, cap: true })
+    // Metres around, metres along.
+    let side = from + (seg + 1) * 2
+    for j in from..m.uvs.len() { let q = m.uvs[j]; if j < side { m.uvs[j] = uv(q.v, q.u * 2.0 * PI * mx(r0, r1)) } else { m.uvs[j] = uv(q.u * 2.0 * r0, q.v * 2.0 * r0) } }
+}
+/// Two-sided quad: thin sheets seen from both sides need both windings.
+priv fn quad(mut m: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3, d: bloodshot.V3) {
+    m.push_quad([a, b, c, d], uv(0.0, 0.0), uv(1.0, 1.0))
+}
+/// Parametric grid surface. `f(u, w)` gives the point; normals come from differences.
+priv fn grid(mut m: bloodshot.Mesh3D, nu: u64, nw: u64, su: f32, sw: f32, f: (f32, f32) -> bloodshot.V3) {
+    let base = m.positions.len()
+    let e: f32 = 0.002
+    for j in 0..=nw {
+        for i in 0..=nu {
+            let u = fi(i) / fi(nu); let w = fi(j) / fi(nw)
+            let p = f(u, w)
+            let du = f(mn(u + e, 1.0), w).sub(f(mx(u - e, 0.0), w))
+            let dw = f(u, mn(w + e, 1.0)).sub(f(u, mx(w - e, 0.0)))
+            let n = du.cross(dw)
+            let nn = if n.length() > 1.0e-10 { n.unit() } else { v(0.0, 1.0, 0.0) }
+            m.vertex(p, nn, u * su, w * sw)
+        }
+    }
+    let row = nu + 1
+    for j in 0..nw {
+        for i in 0..nu {
+            let a = base + j * row + i
+            m.triangle(a, a + 1, a + row + 1)
+            m.triangle(a, a + row + 1, a + row)
+        }
+    }
+}
+
+/// Give every separate pane of a mesh of windows one of the sixty-four rooms of `bake_rooms`.
+priv fn pane_rooms(mut m: bloodshot.Mesh3D) {
+    let i: u64 = 0; let n = m.indices.len()
+    while i < n {
+        let lo: u64 = m.indices[i].to_u64(); let hi: u64 = lo
+        let e = i
+        while e < n {
+            let a = m.indices[e].to_u64(); let b1 = m.indices[e + 1].to_u64(); let c = m.indices[e + 2].to_u64()
+            let least = if a < b1 { if a < c { a } else { c } } else { if b1 < c { b1 } else { c } }
+            if e > i && least > hi { break }
+            let most = if a > b1 { if a > c { a } else { c } } else { if b1 > c { b1 } else { c } }
+            if most > hi { hi = most }
+            if least < lo { lo = least }
+            e += 3
+        }
+        let p0 = m.positions[lo]; let p1 = p0
+        for j in lo..(hi + 1) { p0 = p0.min(m.positions[j]); p1 = p1.max(m.positions[j]) }
+        let d = p1.sub(p0); let wide = d.x >= d.z
+        let cell = (rnd((absf(p0.x * 97.0) + absf(p0.y * 311.0) + absf(p0.z * 53.0)).to_u64() + 17) * 63.99).to_u64()
+        for j in lo..(hi + 1) {
+            let p = m.positions[j]
+            let u = if wide { (p.x - p0.x) / mx(d.x, 0.001) } else { (p.z - p0.z) / mx(d.z, 0.001) }
+            let t = (p1.y - p.y) / mx(d.y, 0.001)
+            m.uvs[j] = uv((fi(cell % 8) + 0.04 + 0.92 * u) / 8.0, (fi(cell / 8) + 0.04 + 0.92 * t) / 8.0)
+        }
+        i = e
+    }
+}
